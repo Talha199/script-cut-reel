@@ -319,6 +319,9 @@ if (zoomOn) {
     if (e.why === "hold") { set(e.t, 1, "hold"); last = Math.max(last, e.end); continue; }
     if (e.why === "push") { framing.push({ t: push.a, from: 1, s: push.to, dur: push.b - push.a, why: "push" }); s = push.to; last = push.b; continue; }
     if (holds.some((h) => inSpan(e.t, h)) || (push && e.t >= push.a && e.t < push.b)) continue;
+    // No punch-in that a hold (or the push) would undo within minHold: in-then-out reads as a glitch.
+    const nextForced = Math.min(...holds.map(([a]) => q(a)).filter((a) => a > e.t + 1e-3), push ? push.a : Infinity);
+    if (s === 1 && nextForced - e.t < zoom.minHold) continue;
     if (e.why === "cut" && e.t - last >= zoom.minHold) set(e.t, s === 1 ? zoom.punch : 1, "cut");
     else if (e.why === "keyword" && s === 1 && e.t - last >= Math.min(3, zoom.minHold)) set(e.t, zoom.punch, "keyword");
   }
@@ -345,12 +348,13 @@ if (media.music && media.music.duration - musicSrcStart < total) warn(`music (${
 
 // ── 4b. Sound effects (opt-in: "sfx": true or an object) ──
 // Quiet accents on what the picture already does: a whoosh on each punch-in and on the title's
-// entrance, a swell under a quote card, optionally a low thump when the hook lands. Each file's
+// entrance, a swell under a quote card, optionally a low thump when the hook lands and a whoosh on
+// the cut into the intro. Each file's
 // loudest 20 ms is measured, so its peak — not its start — falls on the moment, and every file is
 // levelled to the same peak first, so your own files sit at the same level as the defaults.
-const SFX_BASE = { punch: ["whoosh", 0.22], card: ["swell", 0.28], title: ["whoosh", 0.18], hook: ["thump", 0.5] };
+const SFX_BASE = { punch: ["whoosh", 0.22], card: ["swell", 0.28], title: ["whoosh", 0.18], hook: ["thump", 0.5], intro: ["whoosh", 0.26] };
 const sfxOn = !!project.sfx;
-const sfxCfg = { punch: true, card: true, title: true, hook: false, level: 1, ...(typeof project.sfx === "object" ? project.sfx : {}) };
+const sfxCfg = { punch: true, card: true, title: true, hook: false, intro: false, level: 1, ...(typeof project.sfx === "object" ? project.sfx : {}) };
 const sfxInfo = new Map();
 function sfxFile(name) {
   const rel = (/[./\\]/.test(name) ? name : `assets/sfx/${name}.wav`).replace(/\\/g, "/"); // URLs need "/"
@@ -378,6 +382,7 @@ if (sfxOn) {
   cards.forEach((c) => add("card", c.t + 0.15));
   if (title && !titleStatic) add("title", title.t + 0.3);
   if (hook) add("hook", hook.t);
+  if (intro) add("intro", intro.start); // the cut from the hook into the intro card
   want.sort((a, b) => a.t - b.t);
   let lastT = -Infinity;
   for (const w of want) {

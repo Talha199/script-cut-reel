@@ -17,7 +17,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { args, EXPORT, exists, ff, hasFilter, isHdr, p, probe, readJson, SKILL_DIR, tonemapFilter, writeJson } from "./lib.mjs";
+import { args, EXPORT, exists, ff, gpuEncoder, hasFilter, isHdr, p, probe, readJson, SKILL_DIR, tonemapFilter, writeJson } from "./lib.mjs";
 
 // Everything lands at the same loudness so the music bed level means the same thing on any source.
 // The finished mix gets its delivery loudness in finalize.mjs.
@@ -60,8 +60,14 @@ function videoChain(info, canvas, fitMode, label, extra = []) {
     "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"].filter(Boolean).join(",") };
 }
 
-const VIDEO_OUT = ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-g", String(EXPORT.fps), "-keyint_min", String(EXPORT.fps), "-pix_fmt", "yuv420p",
+// NVENC (with CUDA decode) when it works: 4K 60 fps through libx264 takes many times longer. The
+// filters still run on the CPU, so tone-mapping and cropping are unchanged. --no-gpu forces libx264.
+const NVENC = !args["no-gpu"] && gpuEncoder() === "h264_nvenc";
+const HWDEC = NVENC ? ["-hwaccel", "cuda"] : [];
+const VIDEO_OUT = [...(NVENC ? ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "18", "-b:v", "0", "-bf", "0"]
+  : ["-c:v", "libx264", "-preset", "medium", "-crf", "18"]), "-g", String(EXPORT.fps), "-keyint_min", String(EXPORT.fps), "-pix_fmt", "yuv420p",
   "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
+console.log(`video encode: ${NVENC ? "GPU (h264_nvenc, CUDA decode)" : "CPU (libx264)"}`);
 const AUDIO_OUT = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"];
 
 const media = exists("edit/media.json") ? readJson("edit/media.json") : {};
@@ -81,7 +87,7 @@ if (typeof args.main === "string") {
   const { hdr, vf } = videoChain(info, canvas, fitMode, "main", [`setpts=PTS/${speed}`, grade]);
   media.main = { source: path.resolve(args.main), file: "assets/main.mp4", ...info, speed, grade, clean, fit: fitMode, tonemapped: hdr, canvas, scale: EXPORT.scale };
   if (!args["audio-only"]) {
-    ff(["-i", args.main, "-map", "0:v:0", "-map", "0:a:0", "-vf", vf, ...VIDEO_OUT,
+    ff([...HWDEC, "-i", args.main, "-map", "0:v:0", "-map", "0:a:0", "-vf", vf, ...VIDEO_OUT,
       "-af", [clean && CLEAN, speed !== 1 && `atempo=${speed}`, LOUDNORM].filter(Boolean).join(","), ...AUDIO_OUT, "-movflags", "+faststart", p("assets/main.mp4")]);
   }
 }
@@ -109,7 +115,7 @@ if (typeof args.intro === "string") {
   media.intro = { source: path.resolve(src), bundled, file: "assets/intro.mp4", ...info, fit: fitMode, tonemapped: hdr };
   if (bundled) console.log(`intro: bundled "${bundled}" · ${info.duration.toFixed(2)} s${info.hasAudio ? "" : " · silent (the music carries it)"}`);
   else if (info.duration > 2) console.warn(`! intro is ${info.duration.toFixed(1)} s — anything over ~1.5–2 s before the talk resumes costs viewers; see SKILL.md "Intro"`);
-  ff(["-i", src, "-map", "0:v:0", ...(info.hasAudio ? ["-map", "0:a:0"] : []), "-vf", vf, ...VIDEO_OUT,
+  ff([...HWDEC, "-i", src, "-map", "0:v:0", ...(info.hasAudio ? ["-map", "0:a:0"] : []), "-vf", vf, ...VIDEO_OUT,
     ...(info.hasAudio ? ["-af", LOUDNORM, ...AUDIO_OUT] : ["-an"]), "-movflags", "+faststart", p("assets/intro.mp4")]);
 }
 

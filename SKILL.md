@@ -272,7 +272,7 @@ node <SKILL>/scripts/prep.mjs --project <dir> --main <raw> --music <music> --int
 
 Off by default: there is no evidence that effects help retention, and on sermons they can feel
 cheap. When the user wants them, `"sfx": true` puts quiet accents only where the picture already
-moves — punch-ins, the title's entrance, quote cards (and the hook with `"hook": true`). Sources:
+moves — punch-ins, the title's entrance, quote cards (and the hook with `"hook": true`, the cut into the intro with `"intro": true`). Sources:
 - **Defaults** — `assets/sfx/whoosh.wav`, `swell.wav`, `thump.wav`, synthesised by `sfx.mjs`
   (setup runs it): our own, no licence, no tones or instruments. `sfx.mjs --audition` writes
   `out/sfx-audition.wav` to listen to them at mix level.
