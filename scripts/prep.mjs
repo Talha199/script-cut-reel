@@ -2,7 +2,8 @@
 //   node <skill>/scripts/prep.mjs --main <raw.mp4> [--intro <intro.mp4>] [--music <music.mp3>]
 //        [--speed 1.1] [--grade "eq=gamma=1.05:saturation=1.04"] [--clean] [--audio-only]
 //        [--canvas auto|portrait|landscape] [--fit crop|pad] [--intro-fit crop|pad]
-//        [--focus-x 0.5] [--focus-y 0.5] [--tonemap mobius|reinhard|hable|none]
+//        [--focus-x 0.5] [--focus-y 0.5] [--reframe auto|<zoom>] [--tonemap mobius|reinhard|hable|none]
+//        [--no-gpu]
 // - probes each file into edit/media.json
 // - extracts edit/main.wav (16 kHz mono, RAW timing) for transcription / silence detection
 // - re-encodes videos to the canvas with a dense GOP (every frame seekable for the renderer),
@@ -11,7 +12,8 @@
 // - HDR sources (iPhone HLG, PQ) are tone-mapped to SDR BT.709 before any grade
 // - aspect mismatches are cover-cropped (Instagram recommends Reels with borders less); --fit pad
 //   letterboxes instead. --canvas portrait turns a landscape recording into a 9:16 Reel; --focus-x
-//   (0 = left edge, 1 = right) keeps the speaker in frame.
+//   (0 = left edge, 1 = right) keeps the speaker in frame. --reframe auto applies face.py's zoom and
+//   per-shot crop (face centred, chin above the captions).
 // - --intro takes a file or the name of a bundled intro in <skill>/intros/ (--intro hutbe)
 // Re-run with only --main to change speed/grade; intro/music entries in media.json are kept.
 import { spawnSync } from "node:child_process";
@@ -42,11 +44,27 @@ function fit(info, canvas, mode, label) {
   }
   const lost = Math.round((1 - Math.min(ratio, 1 / ratio)) * 100);
   if (lost > 10) console.warn(`! ${label}: cover-crop cuts ${lost}% of the ${ratio > 1 ? "width" : "height"} — check the framing (--focus-x/--focus-y), or --${label === "main" ? "" : "intro-"}fit pad`);
-  const up = Math.max(W / info.width, H / info.height);
+  const rf = label === "main" ? reframe : null;
+  const z = rf?.zoom ?? 1;
+  const up = Math.max(W / info.width, H / info.height) * z;
   if (up > 1.1) console.warn(`! ${label}: upscaled ${up.toFixed(2)}× — expect a softer picture`);
-  const fx = Number(args["focus-x"] ?? 0.5), fy = Number(args["focus-y"] ?? 0.5);
-  return `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}:(iw-ow)*${fx}:(ih-oh)*${fy},setsar=1,fps=${EXPORT.fps}`;
+  // Reframe: scale up by `zoom` and crop each shot at its own focus (crop expressions see t = output
+  // time, so shot starts are divided by the speed). Commas inside a filter expression need escaping.
+  const pick = (k, fallback) => {
+    if (!rf?.shots?.length) return String(fallback);
+    const sp = Number(args.speed ?? 1);
+    return rf.shots.slice(1).reduceRight((acc, s, i) => `if(lt(t\\,${(s.from / sp).toFixed(3)})\\,${rf.shots[i][k]}\\,${acc})`, String(rf.shots.at(-1)[k]));
+  };
+  const fx = pick("fx", Number(args["focus-x"] ?? 0.5)), fy = pick("fy", Number(args["focus-y"] ?? 0.5));
+  const even = (v) => Math.ceil(v / 2) * 2;
+  return `scale=${even(W * z)}:${even(H * z)}:force_original_aspect_ratio=increase,crop=${W}:${H}:(iw-ow)*${fx}:(ih-oh)*${fy},setsar=1,fps=${EXPORT.fps}`;
 }
+
+// --reframe auto: zoom + per-shot focus from edit/face.json (face.py). --reframe 1.15: a fixed zoom with
+// --focus-x/--focus-y. Centres the speaker and lifts the chin above the caption band.
+const reframe = args.reframe === "auto"
+  ? (exists("edit/face.json") ? readJson("edit/face.json").reframe : (() => { throw new Error("--reframe auto needs edit/face.json — run scripts/face.py first"); })())
+  : typeof args.reframe === "string" ? { zoom: Math.min(1.5, Math.max(1, Number(args.reframe))), shots: [] } : null;
 
 const TONEMAP = typeof args.tonemap === "string" ? args.tonemap : "mobius";
 // Scale/crop first, tone-map after: float tone-mapping on 4K 60 fps is several times slower.
@@ -85,7 +103,7 @@ if (typeof args.main === "string") {
   const fitMode = args.fit === "pad" ? "pad" : "crop";
   ff(["-i", args.main, "-map", "0:a:0", "-vn", ...(clean ? ["-af", CLEAN] : []), "-ac", "1", "-ar", "16000", p("edit/main.wav")]);
   const { hdr, vf } = videoChain(info, canvas, fitMode, "main", [`setpts=PTS/${speed}`, grade]);
-  media.main = { source: path.resolve(args.main), file: "assets/main.mp4", ...info, speed, grade, clean, fit: fitMode, tonemapped: hdr, canvas, scale: EXPORT.scale };
+  media.main = { source: path.resolve(args.main), file: "assets/main.mp4", ...info, speed, grade, clean, fit: fitMode, tonemapped: hdr, canvas, scale: EXPORT.scale, reframe };
   if (!args["audio-only"]) {
     ff([...HWDEC, "-i", args.main, "-map", "0:v:0", "-map", "0:a:0", "-vf", vf, ...VIDEO_OUT,
       "-af", [clean && CLEAN, speed !== 1 && `atempo=${speed}`, LOUDNORM].filter(Boolean).join(","), ...AUDIO_OUT, "-movflags", "+faststart", p("assets/main.mp4")]);

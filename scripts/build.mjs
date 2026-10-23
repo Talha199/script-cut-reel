@@ -292,9 +292,21 @@ const cps = capGroups.map((c) => textOf(c.words).length / Math.max(0.1, c.out - 
 // seconds, eased (a one-frame jump in scale reads as a glitch); `smooth: 0` = hard punch. Protected ranges, quote cards and the
 // intro go back to 100 % and hold it. One optional slow push (100 → 107 %) carries the thesis line.
 // The scale is anchored at `origin` (the eyes), so the face stays where it is and the edges crop.
+// `auto: false` keeps only the opening zoom, the push and the holds. `open` (e.g. 1.08) glides in from
+// 100 % on the very first frame — the one move that lands with the hook (and its whoosh).
+// Without an explicit origin, the eyes from face.py (after prep's reframe) anchor the scale.
 const zoomOn = project.zoom !== false;
-const zoom = { punch: 1.12, minHold: 4, origin: "50% 38%", push: null, smooth: 0.7, ...(typeof project.zoom === "object" ? project.zoom : {}) };
+const faceEyes = (() => {
+  const rf = media.main?.reframe;
+  if (!rf || !exists("edit/face.json")) return null;
+  const shots = readJson("edit/face.json").shots;
+  const ys = shots.map((s) => s.eyes * rf.zoom - (rf.shots.find((r) => r.from === s.from)?.fy ?? 0.5) * (rf.zoom - 1));
+  return ys.length ? Math.round((ys.reduce((a, b) => a + b, 0) / ys.length) * 100) : null;
+})();
+const zoom = { punch: 1.12, minHold: 4, origin: faceEyes ? `50% ${faceEyes}%` : "50% 38%", push: null, smooth: 0.7, auto: true, open: null,
+  ...(typeof project.zoom === "object" ? project.zoom : {}) };
 zoom.punch = Math.min(1.2, Math.max(1, zoom.punch));
+const open = zoom.open ? { to: Math.min(1.15, typeof zoom.open === "object" ? zoom.open.to ?? 1.08 : Number(zoom.open)), dur: (typeof zoom.open === "object" && zoom.open.dur) || 0.6 } : null;
 const rawSpans = (r) => mainClips.filter((c) => c.srcIn < r.out && c.srcOut > r.in)
   .map((c) => [mapIn(c, Math.max(c.srcIn, r.in)), mapIn(c, Math.min(c.srcOut, r.out))]);
 const holds = [...protect.flatMap(rawSpans), ...cards.map((c) => [c.t, c.end]), ...(intro ? [[intro.start, intro.start + intro.dur]] : [])];
@@ -312,8 +324,10 @@ if (zoomOn) {
     ...capWords.filter((w) => w.em && w.card === undefined).map((w) => ({ t: q(w.start), why: "keyword" })),
     ...holds.map(([a, b]) => ({ t: q(a), end: b, why: "hold" })),
     ...(push ? [{ t: push.a, why: "push" }] : []),
-  ].sort((x, y) => x.t - y.t || (x.why === "hold" ? -1 : 1));
+  ].filter((e) => zoom.auto || e.why === "hold" || e.why === "push")
+    .sort((x, y) => x.t - y.t || (x.why === "hold" ? -1 : 1));
   let s = 1, last = 0;
+  if (open) { framing.push({ t: 0, from: 1, s: open.to, dur: open.dur, ease: "power2.out", why: "open" }); s = open.to; last = open.dur; }
   const set = (t, v, why) => { if (Math.abs(v - s) > 1e-3) framing.push({ t: q(t), s: v, why }); s = v; last = t; };
   for (const e of events) {
     if (e.why === "hold") { set(e.t, 1, "hold"); last = Math.max(last, e.end); continue; }
@@ -347,14 +361,14 @@ const musicSrcStart = m.start ?? 0;
 if (media.music && media.music.duration - musicSrcStart < total) warn(`music (${media.music.duration}s) shorter than video (${total}s)`);
 
 // ── 4b. Sound effects (opt-in: "sfx": true or an object) ──
-// Quiet accents on what the picture already does: a whoosh on each punch-in and on the title's
-// entrance, a swell under a quote card, optionally a low thump when the hook lands and a whoosh on
-// the cut into the intro. Each file's
+// Quiet accents on what the picture already does: a whoosh on each punch-in, on the opening zoom and
+// on the title's entrance, a swell under a quote card, optionally a low thump when the hook lands.
+// Never on a hard cut (the intro, a jump cut): a whoosh needs visible motion to belong to. Each file's
 // loudest 20 ms is measured, so its peak — not its start — falls on the moment, and every file is
 // levelled to the same peak first, so your own files sit at the same level as the defaults.
-const SFX_BASE = { punch: ["whoosh", 0.22], card: ["swell", 0.28], title: ["whoosh", 0.18], hook: ["thump", 0.5], intro: ["whoosh", 0.26] };
+const SFX_BASE = { punch: ["whoosh", 0.22], card: ["swell", 0.28], title: ["whoosh", 0.18], hook: ["thump", 0.5], open: ["whoosh", 0.26] };
 const sfxOn = !!project.sfx;
-const sfxCfg = { punch: true, card: true, title: true, hook: false, intro: false, level: 1, ...(typeof project.sfx === "object" ? project.sfx : {}) };
+const sfxCfg = { punch: true, card: true, title: true, hook: false, open: true, level: 1, ...(typeof project.sfx === "object" ? project.sfx : {}) };
 const sfxInfo = new Map();
 function sfxFile(name) {
   const rel = (/[./\\]/.test(name) ? name : `assets/sfx/${name}.wav`).replace(/\\/g, "/"); // URLs need "/"
@@ -382,7 +396,8 @@ if (sfxOn) {
   cards.forEach((c) => add("card", c.t + 0.15));
   if (title && !titleStatic) add("title", title.t + 0.3);
   if (hook) add("hook", hook.t);
-  if (intro) add("intro", intro.start); // the cut from the hook into the intro card
+  // The opening zoom moves fastest on frame 0 (power2.out): the whoosh starts there, its peak inside the glide.
+  if (open && sfxCfg.open) add("open", sfxFile(sfxCfg.open === true ? SFX_BASE.open[0] : sfxCfg.open).peakAt);
   want.sort((a, b) => a.t - b.t);
   let lastT = -Infinity;
   for (const w of want) {
@@ -412,6 +427,16 @@ console.log(`QA  ${mmss(total)} · first word ${firstWord?.toFixed(2)} s · ${(c
 if (zoomOn || cards.length) console.log(`    framing: ${framing.filter((x) => x.s !== 1).length} punch-ins (${framing.filter((x) => x.why === "cut").length} on cuts, ` +
   `${framing.filter((x) => x.why === "keyword").length} on keywords)${push ? ", 1 push" : ""} · quote cards: ${cards.length}${cards.length ? ` (${Math.round(cardTime / total * 100)} % of runtime)` : ""}`);
 if (sfxOn) console.log(`    sfx: ${Object.entries(sfxCues.reduce((o, c) => ((o[c.kind] = (o[c.kind] ?? 0) + 1), o), {})).map(([k, n]) => `${n} ${k}`).join(", ") || "none placed"}`);
+if (exists("edit/face.json")) {
+  // face.py medians mapped through prep's reframe: a two-line caption block must stay below the chin.
+  const rf = media.main?.reframe ?? { zoom: 1, shots: [] };
+  const capTop = H - cap.bottom - 2 * cap.size * 1.36;
+  for (const s of readJson("edit/face.json").shots) {
+    const fy = rf.shots.find((r) => r.from === s.from)?.fy ?? 0.5;
+    const chin = (s.chin * rf.zoom - fy * (rf.zoom - 1)) * H;
+    if (chin > capTop) warn(`face from ${s.from} s: chin at y≈${Math.round(chin)} sits below the caption top (y≈${Math.round(capTop)}) — run face.py and prep --reframe auto, or raise captions.bottom`);
+  }
+}
 if (portrait && total > 180) warn(`${mmss(total)} is over 3:00 — Instagram doesn't recommend Reels longer than 3 minutes`);
 else if (portrait && total > 90) warn(`${mmss(total)} — 30–90 s Reels reach best; drop a passage or tighten pauses if the content allows`);
 if (firstWord !== null && firstWord > 0.3) warn(`first word at ${firstWord.toFixed(2)} s — open on speech`);
@@ -512,7 +537,7 @@ ${faces.join("\n")}
   #progress { position: absolute; left: 0; top: ${S.progressTop}px; height: ${portrait ? 4 : 6}px; width: ${W}px; background: var(--accent); transform-origin: 0 50%; transform: scaleX(0); opacity: .5; }
 
   /* hook headline: big, centred, upper third — inside the 3:4 grid crop so it also works as the cover */
-  #hook { position: absolute; left: ${S.pad}px; right: ${S.pad}px; top: ${S.hookTop}px; text-align: center; text-wrap: balance; opacity: ${hookStatic ? 1 : 0}; }
+  #hook { position: absolute; left: ${S.pad}px; right: ${S.pad}px; top: ${typeof project.hook === "object" && project.hook.top ? Math.max(portrait ? 270 : 60, project.hook.top) : S.hookTop}px; text-align: center; text-wrap: balance; opacity: ${hookStatic ? 1 : 0}; }
   #hook .hook-inner { display: inline; padding: .06em .32em; background: var(--ink); border-radius: 18px; -webkit-box-decoration-break: clone; box-decoration-break: clone;
     color: var(--text); font: 800 ${S.hookSize}px/1.24 "Inter", sans-serif; text-shadow: 0 2px 12px rgba(0,0,0,.45); }
   #hook em { font-style: normal; color: var(--accent); }
@@ -627,7 +652,7 @@ ${capGroups.map((cg) => {
 
 ${framing.length ? `        // framing: punch-ins on cuts / keywords, holds at 100 %${push ? ", one slow push" : ""}
 ${framing.map((x, i) => {
-  if (x.dur) return `        tl.fromTo(".cam", { scale: ${x.from} }, { scale: ${x.s}, duration: ${f(x.dur - 1 / FPS)}, ease: "sine.inOut", immediateRender: false }, ${f(x.t)});`;
+  if (x.dur) return `        tl.fromTo(".cam", { scale: ${x.from} }, { scale: ${x.s}, duration: ${f(x.dur - 1 / FPS)}, ease: "${x.ease ?? "sine.inOut"}", immediateRender: false }, ${f(x.t)});`;
   // Glide to the new scale, finishing before the next change. On a cut the move starts fast (it rides
   // the cut); a keyword or a return to 100 % eases in and out.
   const from = i ? framing[i - 1].s : 1;

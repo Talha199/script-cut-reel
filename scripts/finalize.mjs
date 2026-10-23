@@ -10,7 +10,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { args, EXPORT, exists, ff, p, probe, readJson } from "./lib.mjs";
+import { args, EXPORT, exists, ff, gpuEncoder, p, probe, readJson } from "./lib.mjs";
 
 const input = args._[0] ? path.resolve(args._[0]) : null;
 if (!input || !fs.existsSync(input)) throw new Error("usage: finalize.mjs <rendered.mp4> [--out file] [--lufs -14] [--tp -1]");
@@ -19,16 +19,20 @@ if (output === input) throw new Error("--out must differ from the input");
 const I = Number(args.lufs ?? -14), TP = Number(args.tp ?? -1), LRA = 11;
 const src = probe(input);
 const mbps = (src.raw.size * 8) / src.duration / 1e6;
+// Re-encodes on NVENC when it works (a 4K60 libx264 pass takes minutes), else libx264; --no-gpu forces the CPU.
+const nvenc = !args["no-gpu"] && gpuEncoder() === "h264_nvenc";
 const VIDEO = mbps > Number(args["max-mbps"] ?? 80)
-  ? ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-maxrate", "60M", "-bufsize", "120M", "-profile:v", "high", "-pix_fmt", "yuv420p",
+  ? [...(nvenc ? ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "19"] : ["-c:v", "libx264", "-preset", "medium", "-crf", "18"]),
+     "-maxrate", "60M", "-bufsize", "120M", "-profile:v", "high", "-pix_fmt", "yuv420p",
      "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]
   : ["-c:v", "copy"];
-if (VIDEO[1] !== "copy") console.log(`render is ${mbps.toFixed(0)} Mbit/s → re-encoding video (CRF 18, ≤ 60 Mbit/s)`);
+if (VIDEO[1] !== "copy") console.log(`render is ${mbps.toFixed(0)} Mbit/s → re-encoding video (${nvenc ? "NVENC CQ 19" : "CRF 18"}, ≤ 60 Mbit/s)`);
 // HyperFrames' GPU (NVENC) path tags only the matrix and leaves primaries/transfer "unknown"; players
 // then guess. The pixels are BT.709 either way, so write the full tag set into the H.264 headers —
 // a bitstream edit, no re-encode.
 const tagsOk = ["primaries", "transfer", "space"].every((k) => src.color?.[k] === "bt709");
-if (VIDEO[1] === "copy" && !tagsOk && src.raw.v?.codec_name === "h264") {
+// A re-encode inherits the "unknown" frame tags too, so it gets the same header edit.
+if (VIDEO[1] !== "copy" || (!tagsOk && src.raw.v?.codec_name === "h264")) {
   VIDEO.push("-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1");
   console.log(`colour tags ${src.color.space ?? "?"}/${src.color.primaries ?? "?"}/${src.color.transfer ?? "?"} → bt709/bt709/bt709`);
 }

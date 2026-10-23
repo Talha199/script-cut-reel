@@ -83,9 +83,33 @@ audio. Footage below 2160 px wide is upscaled (prep warns), and 30 fps footage g
   less). A landscape sermon recording becomes a Reel with `--canvas portrait --focus-x <0–1>` (where
   the speaker stands); it warns about upscaling.
 - `--clean`: high-pass, gentle denoise, de-ess, light compression — for noisy phone audio.
+- Encodes with NVENC (+ CUDA decode) when an NVIDIA GPU works, else libx264; `--no-gpu` forces the CPU.
+
+**Several recordings of one talk** ("both videos are one"): join them first, in recording order
+(file names / timestamps), and note where each one starts — the face step needs those times:
+
+```bash
+printf "file 'a.mp4'\nfile 'b.mp4'\n" > concat.txt
+ffmpeg -f concat -safe 0 -i concat.txt -map 0:v:0 -map 0:a:0 -c copy combined.mp4   # same camera settings
+```
 
 The main re-encode takes minutes: run it in the background and transcribe meanwhile
 (`prep --main <raw> --audio-only` gives you the WAV in seconds).
+
+**Face and framing — always, before the first full prep** (once `project.json` has segments, so only
+kept footage is measured; a first pass over the whole file is fine too):
+
+```bash
+python <SKILL>/scripts/face.py --project <dir> [--cuts <t1,t2>]   # --cuts: where joined files / camera moves start
+node <SKILL>/scripts/prep.mjs --project <dir> --main <raw> --reframe auto
+```
+
+`face.py` (OpenCV, `pip install opencv-python`) samples the face in each shot and picks the smallest
+zoom that **centres the face horizontally** and **lifts the chin above the caption band** (y ≈ 0.53);
+each shot gets its own crop, so a speaker who moved between recordings lands in the same place. A
+phone propped off-centre is the norm, not the exception — never ship without checking this. It
+prints the upscale; above ~1.5× the picture gets soft, so say so. `build` then anchors zooms at the
+measured eyes and warns if a two-line caption would still cover the chin.
 
 ### 3. Transcribe, read it against the script, choose takes and the hook
 
@@ -158,9 +182,11 @@ Copy `<SKILL>/templates/project.example.json`; full field reference in
   („…“ for German), `""` to drop filler/ASR artifacts; `captionInserts` for audit item 1
 - `captionEmphasis`: word indices of the few keywords that carry the message (≤ 1 per phrase).
   They also trigger punch-ins.
-- `zoom`: punch-ins are automatic (on jump cuts and keywords, calm spacing). Set `zoom.origin` to
-  the speaker's eye position (check the frame at 0) and, optionally, `zoom.push` on the one thesis
-  sentence. `"zoom": false` for a static frame.
+- `zoom`: punch-ins are automatic (on jump cuts and keywords, calm spacing); `zoom.auto: false` turns
+  them off. `zoom.open: 1.08` glides in on the first frame (pairs with a whoosh — the one move that
+  lands with the hook). The origin comes from `face.py` (the eyes); set `zoom.origin` only without it.
+  Optionally `zoom.push` on the one thesis sentence. `"zoom": false` for a static frame.
+- `hook.top`: move the headline up (portrait default 330, minimum 270) when the head reaches into it.
 - `quotes`: quote cards — **only for direct quotes**, see the rules below.
 - `edit/glossary.json`: copy `templates/glossary.de.json` / `glossary.tr.json` and extend it with the
   speaker's names and recurring terms — fixes them in every caption without per-index fixes.
@@ -208,7 +234,8 @@ on and check:
 - nothing that matters in the red zones (top 14 %, bottom 35 %, sides) or under the dashed
   button rail (bottom right);
 - hook/title and the face inside the blue **3:4 grid** lines (that crop is the profile grid);
-- captions readable and clear of the mouth (if the speaker is framed low, `captions.bottom` 600);
+- **the face centred, and captions below the chin — never over the mouth or face** (else re-run
+  `face.py` + `prep --reframe auto`); the hook headline clear of the head (`hook.top`);
 - after a punch-in the eyes stay put and nothing important is cropped (else adjust `zoom.origin`,
   or lower `zoom.punch`); quote cards show the exact words, marks and source;
 - correct characters („ “ · ş ğ İ), keywords emphasised sparingly.
@@ -272,7 +299,11 @@ node <SKILL>/scripts/prep.mjs --project <dir> --main <raw> --music <music> --int
 
 Off by default: there is no evidence that effects help retention, and on sermons they can feel
 cheap. When the user wants them, `"sfx": true` puts quiet accents only where the picture already
-moves — punch-ins, the title's entrance, quote cards (and the hook with `"hook": true`, the cut into the intro with `"intro": true`). Sources:
+moves — punch-ins, the title's entrance, quote cards, the opening zoom (`zoom.open`; cue `open`), and
+the hook with `"hook": true`. **A whoosh needs visible motion in sync with it**: never on a hard cut
+(the cut into the intro, a jump cut), and if a punch-in's whoosh doesn't line up, drop it
+(`"punch": false`). The restrained setup: `zoom.open` + `{"open": true, "punch": false, "title": false,
+"hook": false}` — one whoosh with the opening zoom, nothing else. Sources:
 - **Defaults** — `assets/sfx/whoosh.wav`, `swell.wav`, `thump.wav`, synthesised by `sfx.mjs`
   (setup runs it): our own, no licence, no tones or instruments. `sfx.mjs --audition` writes
   `out/sfx-audition.wav` to listen to them at mix level.
