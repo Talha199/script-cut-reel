@@ -28,7 +28,14 @@ for (const line of r.stderr.split(/\r?\n/)) {
   const a = line.match(/silence_start: ([\d.]+)/);
   const b = line.match(/silence_end: ([\d.]+)/);
   if (a) s = Number(a[1]);
-  if (b && s !== null) { out.push([+s.toFixed(3), Number(b[1])]); s = null; }
+  if (b && s !== null) {
+    // A click or breath blip (< 0.15 s) between two silences is one pause, not two: merging them
+    // avoids a 0.2 s scrap of room noise with a jump cut on each side.
+    const last = out[out.length - 1];
+    if (last && s - last[1] < 0.15) last[1] = Number(b[1]);
+    else out.push([+s.toFixed(3), Number(b[1])]);
+    s = null;
+  }
 }
 writeJson("edit/silences.json", out);
 console.log(`${out.length} silences (< ${noise} dB, ≥ ${min}s) → edit/silences.json`);

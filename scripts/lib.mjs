@@ -32,7 +32,7 @@ export const exists = (rel) => fs.existsSync(p(rel));
 // The composition is laid out on a 1080×1920 (portrait) or 1920×1080 (landscape) canvas; HyperFrames
 // renders it at `scale`× device pixels, so scale 2 gives 2160×3840 / 3840×2160 (4K UHD) with the layout
 // untouched. Source clips are encoded at the same size so the extra pixels are real, not interpolated.
-export const EXPORT = { fps: 60, scale: 2 };
+export const EXPORT = { fps: 60, scale: 2 }; // 4K60 (user asked 2026-11-13). Instagram-only: { fps: 30, scale: 1 } — 4K60 was once dropped as too heavy for a 16 GB PC
 // HyperFrames --resolution preset for a layout canvas at EXPORT.scale (1 = 1080p, 2 = 4K).
 export const resolutionPreset = (canvas, scale = EXPORT.scale) => {
   if (scale !== 1 && scale !== 2) throw new Error(`EXPORT.scale must be 1 (1080p) or 2 (4K), got ${scale}`);

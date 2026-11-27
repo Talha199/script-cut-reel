@@ -25,6 +25,15 @@ The reasoning behind the defaults, with sources and evidence grades, is in
 
 If something is missing, ask once; don't block on optional inputs.
 
+**Raw clip on the NAS / reel to the NAS → load the `ugreen-nas` skill first.** When the recording is
+"on the UGREEN", "on the SD card", in a `DCIM/DJI_00x` folder, or the user wants the finished reel
+put on the NAS or a link to it, follow `~/.claude/skills/ugreen-nas/SKILL.md`: download via the web
+UI in Chrome (`ditibworms.ug.link`), upload only via the UGREEN NAS desktop app (Chrome can't upload
+over 10 MB), Freitagspredigt reels go to `Videos/Freitagspredigt/<YYYY-MM-DD>/` as
+`… - HOHE Qualitaet (4K).mp4` + `… - niedrige Qualitaet (Vorschau 720p).mp4`. Earlier reel projects
+live in `~/Desktop/reels/<YYYY-MM-DD>-<clip>/` — reuse their music bed and conventions (fades, salam
+at the end, title kicker "Freitagspredigt · <date>") unless told otherwise.
+
 ## What decides performance (keep in mind throughout)
 
 Instagram's own signals are watch time, likes per reach and **sends per reach** (sends weigh most for
@@ -111,6 +120,26 @@ phone propped off-centre is the norm, not the exception — never ship without c
 prints the upscale; above ~1.5× the picture gets soft, so say so. `build` then anchors zooms at the
 measured eyes and warns if a two-line caption would still cover the chin.
 
+**The speaker must be centred in every frame — a hard requirement from the user, repeated many
+times.** A fixed crop per shot is not enough: speakers sway 2–4 % left and right within one
+recording, and the user sees it. Default for a single-camera talking head: track the face and bake a
+smooth centring crop into the main clip *before* prep, then prep without `--reframe`:
+
+```bash
+python -I <SKILL>/scripts/recenter.py <raw-or-composited.mp4> raw/<clip>-zentriert.mp4 [--chin 0.52] [--zoom 1.19]
+#   --track-only first: writes <out>.centre.json (per-sample face x) — read it; a swing at the very start
+#   (speaker sitting down) is fine if it lies before segment 0
+node <SKILL>/scripts/prep.mjs --project <dir> --main raw/<clip>-zentriert.mp4 ...   # no --reframe
+python <SKILL>/scripts/face.py --project <dir>        # re-measure for build's zoom origin; expect zoom 1.0
+```
+
+`recenter.py` detects the face ~10×/s (Haar, upper half of the frame, nearest to the last position —
+a hand on the chest is not a face), smooths the track (Gaussian σ 0.5 s, so the crop glides) and holds
+the vertical position constant with the chin at 0.52 of the height (the head doesn't bob; captions sit
+below the chin). It outputs 2160×3840 directly. **Verify on the draft**: a contact sheet of ~12
+frames with a red centre line (`drawbox=x=iw/2-1:w=2:h=ih:color=red`) — the nose must sit on the line
+in every tile, and no caption may touch the chin or mouth.
+
 ### 3. Transcribe, read it against the script, choose takes and the hook
 
 ```bash
@@ -133,6 +162,10 @@ Choosing takes:
   section (fewer cuts).
 - Cut between takes inside the silence: segment `in` ≈ 0.15–0.25 s before the first kept word,
   `out` ≈ 0.2 s after the last — never reaching into the next take's first word.
+- **Look at the mouth before the first word of the Reel and before the cut into the intro.** Speakers
+  lick their lips or click their tongue right before talking (a short −35 dB blip in the WAV before the
+  voice); the user wants that out. Tile the 60 fps frames of the mouth (`crop` + `tile`) and the 50 ms
+  peaks; start segment 0 just before the voice onset (here 3.64 s for a word the ASR put at 3.68).
 
 Structure (propose it in the table; the user decides):
 - **Open on the hook.** The first kept sentence must stand on its own: no connective or back-reference
@@ -271,7 +304,9 @@ it) plus a preview of the 3:4 grid crop, and writes `<name>.publish.md`. **Fill 
 Alt text sections** from the transcript at its end: line 1 ≤ ~125 characters with the topic keyword
 first, 2–5 sentences, one send/save CTA, ≤ 5 specific hashtags (Instagram's limit). Then show the
 user the package — the upload checklist matters (auto-captions off, Collab instead of a second upload,
-Trial Reel or not). Nothing is posted by the skill.
+Trial Reel or not). Nothing is posted by the skill. For the user's phone, also make a 720p/30
+preview (`ffmpeg -vf scale=720:1280 -r 30 …` → `<name>.vorschau-720p.mp4`) and send it with
+SendUserFile; the 4K master is too big. Archiving on the NAS or a share link → `ugreen-nas` skill.
 
 If the user wants to render themselves, start Studio (`npx -y hyperframes@0.8 preview <dir>` — in
 desktop apps use a launch config with `--foreground --no-open --port 3002`), point them to
@@ -294,6 +329,45 @@ node <SKILL>/scripts/prep.mjs --project <dir> --main <raw> --music <music> --int
   bed by the next spoken word. Without `--music` that is 3.8 s of silence — build warns; get a bed.
 - Its own text promises "unter 60 Sekunden": say so with numbers when the Reel runs longer.
 - More intros: drop `<name>.mp4` into `intros/` and commit it; `--intro <name>` picks it up.
+
+## Music for the Freitagspredigt Reels
+
+Look in the user's own music first (`~/Desktop/Desktop/Müzik`, ilahi videos as `.mp4` — extract with
+`ffmpeg -vn`; file names carry full-width `｜` and Turkish letters, so address them with a glob, not a
+typed name). Earlier Reels used "Kimi Dosta Gider" (Halil Necipoğlu). Instrumental orchestral ilahis
+("İlahiler Senfonisi") suit a bed under speech best. Copyright is not a concern for the user.
+- **No sung lyrics anywhere in the used stretch** (`music.start` … `start + Reel length`): the user
+  rejected "Uyan Ey Gözlerim" because a voice comes in near the end. "Göçtü Kervan" replaced it.
+  Before choosing, check the whole used range; when you can't hear it, say which range is used and ask.
+- Measure the level every ~10 s (`volumedetect`): orchestral tracks often open near-silent for 10–20 s
+  — set `music.start` past that, or the intro card plays over silence.
+
+## Background: brighten, replace or whiten the wall
+
+The user asked for this once (2026-11-27). What was tried and what they chose:
+- **Photo backgrounds were rejected** ("sieht scheiße aus"): a distant, low-angle shot of a mosque hall
+  doesn't match a close, eye-level phone shot against a wall — the speaker looks pasted in. If a photo
+  is ever wanted again, it must be eye-level, frontal, a wall close behind, heavily blurred.
+- **Chosen: the real wall, plus 10 % white behind the speaker only.** Cleaner and brighter, no matte
+  artifacts possible (the edge blends into the same wall).
+
+```bash
+python -I <SKILL>/scripts/matte.py alpha raw/<clip>.mp4 raw/matte-alpha-half.mp4 864 1536   # ~9 fps on CPU+GPU
+ffmpeg -i raw/<clip>.mp4 -i raw/matte-alpha-half.mp4 -filter_complex \
+ "[0:v]scale=in_color_matrix=bt709:in_range=tv,format=gbrp,split[a][b];[b]lutrgb=r=val*0.9+25.5:g=val*0.9+25.5:b=val*0.9+25.5[br];\
+  [1:v]scale=<W>:<H>:flags=bicubic:in_range=tv:out_range=pc,format=gray,gblur=sigma=3[m];[a][m]alphamerge[fg];\
+  [br][fg]overlay=format=rgb:shortest=1,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v]" \
+ -map "[v]" -map 0:a:0 -c:a copy -c:v hevc_nvenc -cq 16 -b:v 60M raw/<clip>-wand10.mp4
+```
+
+`matte.py` works on a plain wall: a difference matte against a fitted clean plate of the wall
+(quadratic colour field), gated by the local `u2net_human_seg` model from the HyperFrames cache,
+holes filled (the mic in the hand stays), refined with a guided filter, lightly smoothed over time;
+edge colours are un-mixed against the wall so there is no grey halo on a new background.
+`matte.py test <clip> <bg1.jpg:blur,bg2.jpg:blur> <outdir> <t>` renders stills over several
+backgrounds and white for a comparison sheet; `matte.py run` writes foreground + alpha + white at
+full size (slow, ~1.7 fps). `hyperframes remove-background` (u2net alone) was too coarse at hair and
+mic. Do not load models with remote code (`torch.hub`) — it is blocked.
 
 ## Sound effects
 
@@ -349,7 +423,8 @@ Propose a default, explain the trade-off in one line, and ask:
 | "Show the verse/quote on screen" | Only if it passes the quote-card rules; otherwise say why (paraphrase, unknown source) and offer the caption emphasis instead. |
 | "Add sound effects" / "louder" / "quieter" / "no whoosh on zooms" | `"sfx": true`; `sfx.level` 0.5–1.5; `"sfx": {"punch": false}`. Different sound → see "Sound effects". |
 | "Music louder/quieter" | `music.bed` (0.06–0.15; 0.10 ≈ −20 dB under the voice), `music.intro`. |
-| "Captions higher/lower" | `captions.bottom` (680 default; ≥ 600 keeps clear of Instagram's caption text). |
+| "Captions higher/lower" | `captions.bottom` (600 default — the user found 680 sitting on the face; ≥ 600 keeps clear of Instagram's caption text, so go lower only with a reason). Captions on the face → also move the face up: `recenter.py --chin 0.50`. |
+| "Not centred" | Never acceptable. `recenter.py` (smooth face tracking) on the main clip, prep without `--reframe`, verify with the red-centre-line contact sheet. |
 | "Make a TikTok/Shorts version" | Upload the same final file: the caption band and title clear TikTok's and Shorts' interfaces too (third-party measurements). |
 | "Two hook versions to test" | Build twice with different first segment / `hook`, render both, suggest a Trial Reel for one. |
 | "It's longer than the 60 s the hook promises" | say so with numbers; offer speed-up, dropping a paragraph, or tighter silences. |
@@ -363,7 +438,7 @@ Geometry follows Meta's Reels safe zones (top 14 %, bottom 35 %, sides 6 % of 10
 profile-grid crop (y 240–1680):
 - **Hook**: Inter 800, 84 px, centred at y≈330, dark scrim, on the first frame, gone when the spoken
   hook ends. One accent word at most.
-- **Captions**: Inter 700, 64 px, ≤ 22 characters per line, block ending at y≈1240 (bottom 680),
+- **Captions**: Inter 700, 64 px, ≤ 22 characters per line, block ending at y≈1320 (bottom 600),
   860 px wide, 52 % scrim; ≥ 0.85 s on screen; over-long phrases go to two lines (longer line
   below). The spoken word changes colour only — scaling it eats the neighbouring space. Keywords
   (`captionEmphasis`) are bold + accent; the running highlight then becomes a softer tint.

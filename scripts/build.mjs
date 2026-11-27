@@ -69,7 +69,8 @@ function splitSegment(a, b) {
     if (e - s < sil.minGap || e <= a || s >= b) continue;
     const cutA = s <= a ? a : s + sil.keepAfter;
     const cutB = e >= b ? b : e - sil.keepBefore;
-    if (cutB - cutA < 0.08 || cutA < cur) continue;
+    // A cut that removes under 0.2 s is a visible jump for almost no time saved — keep that pause.
+    if (cutB - cutA < 0.2 || cutA < cur) continue;
     if (cutA - cur > 0.12) pieces.push([cur, cutA]);
     cur = cutB;
   }
@@ -152,6 +153,7 @@ const hookStatic = hook && hook.t < 1 / FPS;
 const titleStatic = title && title.t < 1 / FPS;
 const showProgress = project.progress === true;
 const endFade = project.endFade ?? 0;
+const startFade = project.startFade ?? 0; // seconds of fade from black at the start (picture only; frame 0 is then black — take the cover from later)
 
 // ── 3. Caption words: keep words inside kept segments, remap to timeline ──
 const fixes = project.captionFixes ?? {}; // { "<word index>": "corrected text" | "" (drop) }
@@ -218,7 +220,7 @@ const cap = {
   maxChars: portrait ? 22 : 42, // per line; Inter 700 at 64 px fits ~22 characters in 860 px
   maxWords: portrait ? 5 : 7,
   size: portrait ? 64 : 52,
-  bottom: portrait ? 680 : 110, // portrait: block ends at y≈1240, above Meta's bottom-35% zone
+  bottom: portrait ? 600 : 110, // portrait: block ends at y≈1320 — the user wants captions low, clear of the chin (680 sat on the face); ≥ 600 stays clear of Instagram's caption text
   width: portrait ? 860 : 1500,
   offsetX: 0,
   minDur: 0.85, // shortest time a phrase stays readable
@@ -669,6 +671,8 @@ ${cards.map((c) => `        // ${c.id}: ${c.source}
 ${c.words.map((w, j) => `        tl.to("#${c.id}-w${j}", { opacity: 1, duration: 0.12 }, ${f(Math.max(w.start, c.t + 0.05))});`).join("\n")}
         tl.to("#${c.id}", { opacity: 0, duration: 0.5, ease: "sine.inOut" }, ${f(Math.max(c.t + 0.7, c.end - 0.5))});`).join("\n")}
 
+${startFade > 0 ? `        // start: fade from black
+        tl.fromTo("#fade", { opacity: 1 }, { opacity: 0, duration: ${startFade}, ease: "power1.out", immediateRender: true }, 0);` : ""}
 ${endFade > 0 ? `        // end: fade to black
         tl.to("#fade", { opacity: 1, duration: ${endFade}, ease: "power1.in" }, ${f(total - endFade)});` : ""}
 

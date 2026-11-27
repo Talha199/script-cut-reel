@@ -24,7 +24,7 @@ ap.add_argument("--cuts", default="")
 ap.add_argument("--step", type=float, default=1.0)
 ap.add_argument("--max-zoom", type=float, default=1.3)
 # Highest the chin may sit, as a fraction of the frame height: the top of a two-line caption block at
-# captions.bottom 680 is y ≈ 1070 of 1920 (0.557); 0.53 leaves a little air between chin and captions.
+# captions.bottom 600 puts a two-line block top at y ≈ 1146 of 1920 (0.597); 0.53 leaves air between chin and captions.
 ap.add_argument("--chin", type=float, default=0.53)
 a = ap.parse_args()
 P = lambda *x: os.path.join(a.project, *x)
