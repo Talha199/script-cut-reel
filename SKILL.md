@@ -215,8 +215,10 @@ Copy `<SKILL>/templates/project.example.json`; full field reference in
   („…“ for German), `""` to drop filler/ASR artifacts; `captionInserts` for audit item 1
 - `captionEmphasis`: word indices of the few keywords that carry the message (≤ 1 per phrase).
   They also trigger punch-ins.
-- `zoom`: punch-ins are automatic (on jump cuts and keywords, calm spacing); `zoom.auto: false` turns
-  them off. `zoom.open: 1.08` glides in on the first frame (pairs with a whoosh — the one move that
+- `zoom`: automatic punch-ins are **off by default** — the user rejected them: on a jump cut the
+  scale change starts with a jolt and reads as a zoom "from nothing, without animation". Use
+  `{"open": 1.08}` (the gentle opening glide) and nothing else unless the user asks for zooms;
+  `zoom.auto: true` turns punch-ins on (then prefer `smooth` ≥ 1.0). `zoom.open: 1.08` glides in on the first frame (pairs with a whoosh — the one move that
   lands with the hook). The origin comes from `face.py` (the eyes); set `zoom.origin` only without it.
   Optionally `zoom.push` on the one thesis sentence. `"zoom": false` for a static frame.
 - `hook.top`: move the headline up (portrait default 330, minimum 270) when the head reaches into it.
@@ -334,11 +336,17 @@ node <SKILL>/scripts/prep.mjs --project <dir> --main <raw> --music <music> --int
 
 Look in the user's own music first (`~/Desktop/Desktop/Müzik`, ilahi videos as `.mp4` — extract with
 `ffmpeg -vn`; file names carry full-width `｜` and Turkish letters, so address them with a glob, not a
-typed name). Earlier Reels used "Kimi Dosta Gider" (Halil Necipoğlu). Instrumental orchestral ilahis
-("İlahiler Senfonisi") suit a bed under speech best. Copyright is not a concern for the user.
+typed name). Earlier Reels used "Kimi Dosta Gider" (Halil Necipoğlu). Instrumental tracks
+suit a bed under speech best. Copyright is not a concern for the user.
 - **No sung lyrics anywhere in the used stretch** (`music.start` … `start + Reel length`): the user
-  rejected "Uyan Ey Gözlerim" because a voice comes in near the end. "Göçtü Kervan" replaced it.
-  Before choosing, check the whole used range; when you can't hear it, say which range is used and ask.
+  rejected "Uyan Ey Gözlerim" (a voice near the end) and "Göçtü Kervan" (also sung) — the
+  "İlahiler Senfonisi" tracks are *not* purely instrumental. **It must be an instrumental ilahi** —
+  an ilahi melody without singing. Not a generic instrumental or a TV theme ("Elif Dedim Enstrümantal
+  Fon Müziği" was rejected: "ilahi olması lazım"). The user keeps many in `~/Downloads`:
+  `find ~/Downloads -iname "*ilahi*" -o -iname "*enstr*" -o -iname "*ney*"` → e.g. "Derman Arardım
+  Derdime (Enstrümantal) - Nüvaz Müzik" (used 2026-11-27, steady from 0 s), "Ey Allahım Beni Senden
+  Ayırma - Enstrumental ilahi", "İlahi - Fon Müzik - Mevlam Sana Ersem Diye" (72 s only), "Allahu
+  Allah Enstrumental İlahi.mp4", "Ney fon müzikleri - Çağırırım ey dost seni".
 - Measure the level every ~10 s (`volumedetect`): orchestral tracks often open near-silent for 10–20 s
   — set `music.start` past that, or the intro card plays over silence.
 
@@ -443,7 +451,7 @@ profile-grid crop (y 240–1680):
   below). The spoken word changes colour only — scaling it eats the neighbouring space. Keywords
   (`captionEmphasis`) are bold + accent; the running highlight then becomes a softer tint.
 - **Title**: Cormorant Garamond 700 with a kicker and a growing rule, top-left at y=310, after the hook.
-- **Punch-ins**: eased 0.7 s glides between 100 % and 112 % (`zoom.smooth`; 0 = hard punch), on jump
+- **Punch-ins**: off by default (user preference, see `zoom`). When turned on: eased 0.7 s glides between 100 % and 112 % (`zoom.smooth`; 0 = hard punch), on jump
   cuts and keywords, at least 4 s apart, anchored at the eyes; none during recitation or quote cards;
   one optional slow push. A one-frame jump in scale reads as a glitch, not as an edit.
 - **Quote cards**: Cormorant Garamond with the language's quotation marks in accent, the source in

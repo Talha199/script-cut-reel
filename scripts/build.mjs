@@ -305,7 +305,7 @@ const faceEyes = (() => {
   const ys = shots.map((s) => s.eyes * rf.zoom - (rf.shots.find((r) => r.from === s.from)?.fy ?? 0.5) * (rf.zoom - 1));
   return ys.length ? Math.round((ys.reduce((a, b) => a + b, 0) / ys.length) * 100) : null;
 })();
-const zoom = { punch: 1.12, minHold: 4, origin: faceEyes ? `50% ${faceEyes}%` : "50% 38%", push: null, smooth: 0.7, auto: true, open: null,
+const zoom = { punch: 1.12, minHold: 4, origin: faceEyes ? `50% ${faceEyes}%` : "50% 38%", push: null, smooth: 0.7, auto: false, open: null, // auto off: the user found cut punch-ins abrupt ("come from nothing")
   ...(typeof project.zoom === "object" ? project.zoom : {}) };
 zoom.punch = Math.min(1.2, Math.max(1, zoom.punch));
 const open = zoom.open ? { to: Math.min(1.15, typeof zoom.open === "object" ? zoom.open.to ?? 1.08 : Number(zoom.open)), dur: (typeof zoom.open === "object" && zoom.open.dur) || 0.6 } : null;
