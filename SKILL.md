@@ -212,7 +212,10 @@ Copy `<SKILL>/templates/project.example.json`; full field reference in
 - `title` (kicker / title / subtitle) with `"after": "hook"` — or none, if the hook says it all.
 - `protect`: raw ranges of Qur'an recitation, du'a or quoted verses — no pause is cut inside.
 - `captionFixes` keyed by transcript word index: script spelling, punctuation, quotation marks
-  („…“ for German), `""` to drop filler/ASR artifacts; `captionInserts` for audit item 1
+  („…“ for German), `""` to drop filler/ASR artifacts; `captionInserts` for audit item 1.
+  Parakeet swaps German verb prefixes (it wrote "geschaffen" for a spoken "erschaffen" in a Qur'an
+  paraphrase, and "die 60" for "sie in 60") — compare Qur'an/hadith paraphrases with the usual German
+  wording and the speaker's recurring opener ("Hier ist sie in 60 Sekunden") before trusting the ASR.
 - `captionEmphasis`: word indices of the few keywords that carry the message (≤ 1 per phrase).
   They also trigger punch-ins.
 - `zoom`: automatic punch-ins are **off by default** — the user rejected them: on a jump cut the
@@ -309,6 +312,25 @@ user the package — the upload checklist matters (auto-captions off, Collab ins
 Trial Reel or not). Nothing is posted by the skill. For the user's phone, also make a 720p/30
 preview (`ffmpeg -vf scale=720:1280 -r 30 …` → `<name>.vorschau-720p.mp4`) and send it with
 SendUserFile; the 4K master is too big. Archiving on the NAS or a share link → `ugreen-nas` skill.
+
+**Review loop with this user (2026-11-27, four rounds):** always send a `--draft` 720p preview first
+and start the 4K render only after an explicit OK — twice a 4K render had to be killed for changes.
+Measured on this PC (RTX 3060 Ti): draft 53 s Reel 130–520 s, 4K60 render 444 s + finalize
+re-encode (114 → 57 Mbit/s) ≈ 9 min total, 380 MB. A draft overwrites `out/reel-draft.mp4`; name the
+phone copies `reel-draftN.vorschau-720p.mp4`. Before sending a draft, check it yourself: the
+centre-line contact sheet, the first 0.5 s (no lip-lick), captions clear of the chin, and that the
+caption words match what is said. The user reviews by phone over Remote Control and answers by
+voice — expect garbled words ("weißen Ohrringe" = "weißer Hintergrund"); when a reading is
+ambiguous, mock up both and ask with pictures.
+
+**Delivery:** Freitagspredigt reels go to the NAS (`ugreen-nas`: UGREEN app upload, any size) as
+`<date> Freitagspredigt - HOHE Qualitaet (4K).mp4` + `… - niedrige Qualitaet (Vorschau 720p).mp4`.
+Google Drive does *not* work for the master from here: the Drive connector takes ≤ ~7 MB per file
+(base64 payload limit 10 MB, file references only from the session folder), Claude in Chrome's
+`file_upload` ≤ 10 MB, there is no Drive for Desktop on this PC, and computer use (if enabled) treats
+Chrome as read-only. If the user asks for Drive: upload a ≤ 6.5 MB two-pass 720p preview
+(`-b:v 860k`, AAC 96k for 53 s) into a dated Drive folder and put the master on the NAS.
+The cover: `package.mjs` now skips the black first frames when `startFade` is set.
 
 If the user wants to render themselves, start Studio (`npx -y hyperframes@0.8 preview <dir>` — in
 desktop apps use a launch config with `--foreground --no-open --port 3002`), point them to

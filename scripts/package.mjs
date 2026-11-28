@@ -19,8 +19,10 @@ const lang = (timeline.lang ?? project.lang ?? "en").slice(0, 2);
 
 // Cover: the first frame already carries the hook/title when they start at 0 — that is also what the
 // Reels feed shows before playback. Otherwise take a frame once the hook/title is fully in.
+// With a fade from black (`startFade`) frame 0 is black — take the frame once the fade is done.
 const firstText = Math.min(timeline.hook?.t ?? Infinity, timeline.title?.t ?? Infinity);
-const coverAt = Number(args["cover-at"] ?? (firstText === Infinity || firstText < 0.04 ? 0 : firstText + 0.8));
+const fadeDone = (project.startFade ?? 0) > 0 ? project.startFade + 0.5 : 0;
+const coverAt = Number(args["cover-at"] ?? Math.max(fadeDone, firstText === Infinity || firstText < 0.04 ? 0 : firstText + 0.8));
 const H = probe(video).height, W = probe(video).width;
 ff(["-ss", String(coverAt), "-i", video, "-frames:v", "1", "-q:v", "2", "-update", "1", `${base}.cover.jpg`]);
 if (H > W) ff(["-ss", String(coverAt), "-i", video, "-frames:v", "1", "-vf", `crop=${W}:${Math.round(W * 4 / 3)}`, "-q:v", "2", "-update", "1", `${base}.cover-grid.jpg`]);
