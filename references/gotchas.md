@@ -112,3 +112,27 @@
   `finalize.mjs` re-encodes above 25 Mbit/s (CRF 18, ≤ 16 Mbit/s); Instagram serves ~3–4 Mbit/s anyway.
 - HyperFrames already encodes BT.709 / TV range and tags it; `finalize.mjs` copies the video stream
   and only re-encodes audio (two-pass loudnorm), so the picture is never encoded twice.
+
+## ffmpeg renderer / overlay (render.mjs, overlay.mjs)
+
+- **libass sizes fonts by OS/2 winAscent + winDescent**, not by the em (Inter: 1.43 em, Cormorant 1.38),
+  and `\an7`/`\an8` put the top of that box at the `\pos` y. CSS uses hhea ascent/descent for the line
+  box. `fontmetrics.mjs` converts both ways; never type a CSS px size into `\fs`.
+- **libass picks static faces by name ID 1**: `Inter` + `\b1` (Bold), `Inter ExtraBold`, `Inter Medium`.
+  `\b800` on `Inter` silently falls back to another font (wider, taller).
+- **No shadow under a fully transparent fill** (`\1a&HFF&`): libass skips it. The shadow layer uses `\1a&HFE&`.
+- `\blur` ≈ 0.6 × the CSS text-shadow blur radius (profile-matched against Chrome).
+- Fontsource ships latin and latin-ext as **separate subset files**; libass needs whole fonts — setup.mjs
+  installs Google's static TTFs (`@expo-google-fonts/inter`, `…/cormorant-garamond`) into assets/fonts.
+- **ffmpeg < 7 draws ASS colours with BT.601** on any video (trac #9491): the gold shifts. The renderer
+  writes a compensated `edit/overlay.bt601.ass` on those versions; ≥ 7 uses the overlay as is.
+- Chrome centres a soft-wrapped line **including the space it broke at** (half a space left of centre);
+  hard `<br>` lines (captions) are centred exactly. overlay.mjs reproduces both.
+- ASS times are centiseconds: starts and ends are floored, which on a 1/60 s frame grid neither adds a
+  frame before nor drops the last one.
+- Cuts are picked by **frame index** (`select=between(n,a,b)`), not by `trim`/seek timestamps: seeking
+  lands wherever the container says, frame counting doesn't.
+- In ffmpeg expressions don't use a one-letter placeholder that appears in a constant: replacing `P`
+  turned `PI` into `(t-2.9)/0.7)I` and broke the zoom expression.
+- `scale=…:eval=frame` + `crop` with the same expression works for per-frame zoom; the crop must
+  compute its offsets from the expression (t), not from `iw`, which is the link's configured width.

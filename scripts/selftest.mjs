@@ -1,9 +1,10 @@
 // End-to-end self-test on synthetic media, in a temp folder whose path has a space and an umlaut:
 // setup → prep (HDR tone-map, crop, voice cleanup, music, bundled intro) → silences → audit → build (hook,
-// title, quote card, punch-ins, protected span, glossary, emphasis, sound effects) → lint; with
-// --render also render.mjs (render → finalize → package). No transcription model needed: the transcript is
-// synthetic. Needs internet on the first run (fonts, GSAP, HyperFrames).
-//   node <skill>/scripts/selftest.mjs [--render] [--keep]
+// title, quote card, punch-ins, protected span, glossary, emphasis, sound effects) → stills (the ffmpeg
+// renderer on single frames) → lint; with --render also render.mjs (ffmpeg render → finalize → package),
+// and with --hyperframes the same render through HyperFrames for comparison. No transcription model
+// needed: the transcript is synthetic. Needs internet on the first run (fonts, GSAP, HyperFrames).
+//   node <skill>/scripts/selftest.mjs [--render] [--hyperframes] [--keep]
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -100,6 +101,14 @@ step("build.mjs", () => {
   return `${t.total.toFixed(1)} s · ${t.captions.length} captions · ${t.framing.length} framing changes · ${t.sfx.length} sfx${/^! /m.test(out) ? " · warnings (expected on synthetic media)" : ""}`;
 });
 
+step("stills.mjs (ffmpeg + libass overlay)", () => {
+  const out = run("stills.mjs", "--at", "0,1.0,8.4");
+  expect(fs.existsSync(P("snapshots/contact-sheet.jpg")), "no contact sheet");
+  const [v] = probe(P("snapshots/frame-1.00.png"));
+  expect(v.width === 1080 && v.height === 1920, `still is ${v.width}x${v.height}`);
+  return (out.match(/\d+ stills in [\d.]+ s/) ?? ["ok"])[0];
+});
+
 step("hyperframes lint", () => {
   const r = hyperframes(["lint", dir], { stdio: ["ignore", "pipe", "pipe"] });
   const out = (r.stdout + r.stderr).replace(/\x1b\[[0-9;]*m/g, "");
@@ -108,13 +117,20 @@ step("hyperframes lint", () => {
 });
 
 if (args.render) {
-  step("render.mjs (render → finalize → package)", () => {
+  step("render.mjs (ffmpeg render → finalize → package)", () => {
     const out = run("render.mjs", "--name", "selftest");
     const qa = json("out/selftest.final.qa.json");
     expect(qa.issues.length === 0, qa.issues.join("; "));
     expect(fs.existsSync(P("out/selftest.publish.md")) && fs.existsSync(P("out/selftest.cover.jpg")), "publish package incomplete");
     const speed = out.match(/rendered in \d+ s \([^)]*\)/)?.[0] ?? "rendered";
-    return `${speed} · ${/GPU encode/.test(out) ? "GPU" : "CPU"} encode · ${qa.loudness} LUFS · ${qa.color}`;
+    const enc = out.match(/encode (\S+)/)?.[1] ?? "?";
+    return `${speed} · encode ${enc} · ${qa.loudness} LUFS · ${qa.color}`;
+  });
+}
+if (args.hyperframes) {
+  step("render.mjs --engine hyperframes (for comparison)", () => {
+    const out = run("render.mjs", "--name", "selftest-hf", "--engine", "hyperframes");
+    return out.match(/rendered in \d+ s \([^)]*\)/)?.[0] ?? "rendered";
   });
 }
 

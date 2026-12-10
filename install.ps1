@@ -42,6 +42,8 @@ if (-not (Have ffmpeg)) { throw "ffmpeg still not on PATH - open a new terminal 
 $filters = (ffmpeg -hide_banner -filters 2>$null) -join "`n"
 if ($filters -match '\szscale\s') { Ok ((ffmpeg -hide_banner -version | Select-Object -First 1) -replace ' Copyright.*', '') }
 else { Write-Host "  !   this ffmpeg has no zscale - iPhone HDR video will look grey. 'winget install Gyan.FFmpeg' provides a full build." -ForegroundColor Yellow }
+# The renderer draws captions with libass (the ass filter).
+if ($filters -notmatch '\sass\s') { Write-Host "  !   this ffmpeg has no libass (ass filter) - render.mjs can't draw captions. 'winget install Gyan.FFmpeg' provides a full build." -ForegroundColor Yellow }
 
 if (-not $DepsOnly) {
   Say "Skill -> $SkillDir"

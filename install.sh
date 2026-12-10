@@ -67,6 +67,10 @@ say "ffmpeg (with zscale for iPhone HDR)"
 have ffmpeg || pkg_install "ffmpeg" ffmpeg ffmpeg
 if ffmpeg -hide_banner -filters 2>/dev/null | grep -qE '^\s*\S+\s+zscale\s'; then ok "$(ffmpeg -hide_banner -version | head -1 | sed 's/ Copyright.*//')"
 else echo "  !   this ffmpeg has no zscale - iPhone HDR video will look grey. Homebrew and Debian/Ubuntu builds include it."; fi
+# The renderer draws captions with libass (the ass filter); Homebrew's plain ffmpeg formula may lack it.
+if ! ffmpeg -hide_banner -filters 2>/dev/null | grep -qE '^\s*\S+\s+ass\s'; then
+  echo "  !   this ffmpeg has no libass (ass filter) - render.mjs can't draw captions. macOS: brew install ffmpeg-full; Debian/Ubuntu: apt install ffmpeg"
+fi
 
 if [ "$OS" = Linux ] && have apt-get; then
   # Libraries headless Chrome needs on a bare Debian/Ubuntu (desktops usually have them already).

@@ -5,13 +5,17 @@
 //   edit/glossary.json    — optional, {"word": "Spelling"} applied to every caption word
 //   assets/sfx/*          — sound effects when project.sfx is on (sfx.mjs makes the defaults)
 //   edit/project.json     — the edit: kept segments, hook, title, music, captions (see references/project-schema.md)
-// Writes index.html + edit/timeline.json and prints QA (length, first word, reading speed, pauses).
+// Writes edit/overlay.ass (the graphics for the ffmpeg renderer, render.mjs' default), index.html (the
+// same composition for HyperFrames: Studio preview, lint, `render.mjs --engine hyperframes`) and
+// edit/timeline.json (everything the renderers need), and prints QA (length, first word, reading
+// speed, pauses).
 //   node <skill>/scripts/build.mjs [--guides]
-// --guides overlays Instagram's safe zones and grid crops for `hyperframes snapshot`. Rebuild without
-// it before rendering.
+// --guides overlays Instagram's safe zones and grid crops for stills.mjs / `hyperframes snapshot`.
+// Rebuild without it before rendering.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { args, EXPORT, exists, p, readJson } from "./lib.mjs";
+import { buildOverlay } from "./overlay.mjs";
 
 const media = readJson("edit/media.json");
 const project = readJson("edit/project.json");
@@ -686,8 +690,36 @@ ${endFade > 0 ? `        // end: fade to black
 `;
 
 fs.writeFileSync(p("index.html"), html);
+
+// ── 7. The same graphics for the ffmpeg renderer (libass) ──
+// Punch-in glides exactly as the GSAP timeline above plays them, for the renderer's scale expression.
+const zoomTweens = framing.map((x, i) => {
+  if (x.dur) return { t: x.t, from: x.from, to: x.s, d: x.dur - 1 / FPS, ease: x.ease ?? "sine.inOut" };
+  const from = i ? framing[i - 1].s : 1;
+  const room = (framing[i + 1]?.t ?? total) - x.t - 1 / FPS;
+  const d = Math.min(Math.max(0, zoom.smooth), room);
+  return { t: x.t, from, to: x.s, d: d < 2 / FPS ? 0 : d, ease: x.why === "cut" ? "power2.out" : "sine.inOut" };
+});
+let overlayOk = false;
+if (exists("assets/fonts/Inter_700Bold.ttf")) {
+  fs.writeFileSync(p("edit/overlay.ass"), buildOverlay({
+    fontsDir: p("assets/fonts"), W, H, portrait, lang, theme, HL, S, fps: FPS, total, cap, capGroups,
+    hook, hookStatic, hookTop: typeof project.hook === "object" && project.hook.top ? Math.max(portrait ? 270 : 60, project.hook.top) : S.hookTop,
+    title, titleStatic, refs, cards, cardSize, quoteMarks: QUOTE_MARKS,
+    progress: showProgress && { top: S.progressTop, height: portrait ? 4 : 6, clips: mainClips, intro },
+    startFade, endFade, guides: !!guidesHtml,
+  }), "utf8");
+  overlayOk = true;
+} else warn("assets/fonts has no TTF fonts yet — re-run setup.mjs (the ffmpeg renderer needs them); only index.html was written");
 fs.writeFileSync(p("edit/timeline.json"), JSON.stringify({
-  total, lang, speed: SP, firstWord, guides: !!guidesHtml,
+  total, fps: FPS, lang, speed: SP, firstWord, guides: !!guidesHtml, overlay: overlayOk ? "edit/overlay.ass" : null,
+  zoom: { origin: zoom.origin, tweens: zoomTweens },
+  audio: {
+    main: { file: media.main.file },
+    intro: intro ? { file: media.intro.file, audio: !!(media.intro.hasAudio && !project.introMuted) } : null,
+    music: media.music ? { file: media.music.file, start: musicSrcStart, points: musicPts.map((x) => ({ t: +q(x.t).toFixed(4), v: x.v })) } : null,
+    clipFade: 0.03,
+  },
   hook: hook && { text: hook.text.replace(/\*/g, ""), t: hook.t, end: hook.end },
   title: title && { kicker: title.kicker, title: title.title, subtitle: title.subtitle, t: title.t, dur: title.dur },
   clips,
@@ -696,4 +728,4 @@ fs.writeFileSync(p("edit/timeline.json"), JSON.stringify({
   quotes: cards.map((c) => ({ t: c.t, end: c.end, source: c.source, style: c.style, text: c.shown.join(" ") })),
   captions: capGroups.map((c, i) => ({ in: c.in, out: c.out, cps: +cps[i].toFixed(1), text: textOf(c.words) })),
 }, null, 2));
-console.log(`index.html written · ${W}x${H} · ${total.toFixed(2)}s · ${clips.length} clips · ${capGroups.length} caption groups · ${refs.length} refs · ${cards.length} quote cards${hook ? " · hook" : ""}`);
+console.log(`${overlayOk ? "edit/overlay.ass + " : ""}index.html written · ${W}x${H} · ${total.toFixed(2)}s · ${clips.length} clips · ${capGroups.length} caption groups · ${refs.length} refs · ${cards.length} quote cards${hook ? " · hook" : ""}`);

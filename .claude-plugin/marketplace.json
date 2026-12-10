@@ -6,7 +6,7 @@
     {
       "name": "script-cut-reel",
       "source": "./",
-      "description": "Raw talking-head recording + script → finished, captioned Instagram Reel (HyperFrames).",
+      "description": "Raw talking-head recording + script → finished, captioned Instagram Reel (ffmpeg + libass render).",
       "category": "video",
       "tags": ["video", "reels", "captions"]
     }

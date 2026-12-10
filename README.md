@@ -11,9 +11,12 @@ music ─────────┘    Instagram's safe zones · music bed · �
                     ─►  4K 60 fps MP4 (2160×3840)  +  cover  +  caption/hashtag/upload checklist
 ```
 
-Built on [HyperFrames](https://www.npmjs.com/package/hyperframes) (HTML compositions rendered to MP4)
-with local, offline transcription (Parakeet TDT v3 for 25 European languages, Whisper large-v3 for
-Turkish, Arabic and others).
+Rendered by ffmpeg in one pass: GPU decode (CUDA / VideoToolbox), frame-exact cuts, the punch-in zoom,
+captions and graphics burned in by libass, GPU encode (NVENC / VideoToolbox / Quick Sync) straight to
+the delivery bitrate — no browser in the render path (why and how fast: [`references/rendering.md`](references/rendering.md)).
+[HyperFrames](https://www.npmjs.com/package/hyperframes) provides local, offline transcription (Parakeet
+TDT v3 for 25 European languages, Whisper large-v3 for Turkish, Arabic and others), the Studio preview
+and an optional browser render (`render.mjs --engine hyperframes`).
 
 ## Install (Claude Code)
 
@@ -97,7 +100,8 @@ evidence grades — what Instagram confirmed vs. creator folklore).
 
 ## Requirements (what the installer sets up)
 
-- Node.js ≥ 22 (HyperFrames' minimum), ffmpeg ≥ 5.1 + ffprobe on `PATH` with `zscale` (Windows:
+- Node.js ≥ 22 (HyperFrames' minimum), ffmpeg ≥ 5.1 (≥ 7 recommended) + ffprobe on `PATH` with `zscale`
+  and libass — any full build (Windows:
   `winget install Gyan.FFmpeg`, macOS: `brew install ffmpeg`, Debian/Ubuntu: `apt install ffmpeg`)
 - HyperFrames 0.8 via `npx` (fetched on demand), its headless browser and the Parakeet model:
   ```bash
@@ -122,18 +126,20 @@ node $S/silences.mjs   --project my-reel
 cp $S/../templates/project.example.json my-reel/edit/project.json   # segments, hook, fixes, title
 cp $S/../templates/glossary.de.json     my-reel/edit/glossary.json  # optional
 node $S/audit.mjs      --project my-reel
-node $S/build.mjs      --project my-reel --guides   # check snapshots against the safe zones…
+node $S/build.mjs      --project my-reel --guides   # overlay with Instagram's safe zones…
+node $S/stills.mjs     --project my-reel            # …check single frames (snapshots/contact-sheet.jpg)
 node $S/build.mjs      --project my-reel            # …then rebuild without guides
-npx -y hyperframes@0.8 lint my-reel
-node $S/render.mjs     --project my-reel --name reel  # render (GPU when available) → finalize → package
+node $S/render.mjs     --project my-reel --draft --size 720   # quick phone preview
+node $S/render.mjs     --project my-reel --name reel  # 4K60 render (GPU when available) → finalize → package
 ```
 
-Or open the HyperFrames Studio (`npx -y hyperframes@0.8 preview my-reel`), press **Export**, and run
+Or render the HTML composition through HyperFrames (`render.mjs --engine hyperframes`), or open the
+HyperFrames Studio (`npx -y hyperframes@0.8 preview my-reel`), press **Export**, and run
 `finalize` / `package` on the export.
 
 | Script | Purpose |
 |---|---|
-| `setup.mjs` | project folders, fonts (Fontsource, OFL) and GSAP from npm, default sound effects |
+| `setup.mjs` | project folders, fonts (Fontsource web fonts + Google's static TTFs, OFL) and GSAP from npm, default sound effects |
 | `sfx.mjs` | synthesises the default sound effects (whoosh, swell, thump); `--audition` to listen |
 | `prep.mjs` | probe + re-encode main/intro/music; HDR tone-map, cover-crop; `--speed`, `--grade`, `--clean`, `--canvas`, `--fit`, `--audio-only` |
 | `transcribe.mjs` | word-level transcript via `hyperframes transcribe` — Parakeet for European languages, Whisper large-v3 for Turkish and others |
@@ -141,18 +147,22 @@ Or open the HyperFrames Studio (`npx -y hyperframes@0.8 preview my-reel`), press
 | `silences.mjs` | silent stretches from the waveform (auto threshold) |
 | `audit.mjs` | untranscribed speech, silence-over-word, speech rate → suggested speed |
 | `grade-test.mjs` | side-by-side colour candidates on one frame (naive vs tone-mapped for HDR) |
-| `build.mjs` | generates the HyperFrames `index.html` from `edit/project.json`, prints QA; `--guides` |
-| `render.mjs` | render with the machine's best settings (auto workers, GPU encode), then finalize + package |
-| `finalize.mjs` | two-pass loudness on the render, video copied (re-encoded only above 25 Mbit/s), QA report |
+| `build.mjs` | from `edit/project.json`: `edit/overlay.ass` (graphics for the renderer), the HyperFrames `index.html`, `edit/timeline.json`; prints QA; `--guides` |
+| `overlay.mjs` · `fontmetrics.mjs` | the HTML layout as an ASS overlay (libass), laid out from the fonts' own metrics |
+| `ffrender.mjs` | the ffmpeg render graph: GPU decode, frame-exact cuts, zoom, overlay, audio mix, GPU encode |
+| `render.mjs` | render (ffmpeg engine by default, `--engine hyperframes`, `--draft [--size 720]`, `--start/--end`), then finalize + package |
+| `stills.mjs` | single frames through the render path + contact sheet, for checking layout and safe zones |
+| `finalize.mjs` | two-pass loudness on the render, video copied (re-encoded only above 80 Mbit/s), QA report |
 | `package.mjs` | cover + grid preview + `publish.md` (caption skeleton, checklist) |
-| `doctor.mjs` | checks Node, ffmpeg filters, HyperFrames, browser, transcription model; prints fixes |
-| `selftest.mjs` | end-to-end run on synthetic media (`--render` for render/finalize/package) |
+| `doctor.mjs` | checks Node, ffmpeg filters (libass), GPU encode/decode, HyperFrames, browser, transcription model; prints fixes |
+| `selftest.mjs` | end-to-end run on synthetic media (`--render` for render/finalize/package, `--hyperframes` to compare) |
 
 Field reference: [`references/project-schema.md`](references/project-schema.md) ·
 Known pitfalls: [`references/gotchas.md`](references/gotchas.md) ·
+Rendering: [`references/rendering.md`](references/rendering.md) ·
 Research: [`references/research-2026-10.md`](references/research-2026-10.md)
 
 ## License
 
-MIT for the code in this repository. Fonts are downloaded at setup time from Fontsource
-(Inter, Cormorant Garamond — SIL Open Font License); GSAP is downloaded from npm under its own license.
+MIT for the code in this repository. Fonts are downloaded at setup time from Fontsource and
+`@expo-google-fonts` (Inter, Cormorant Garamond — SIL Open Font License); GSAP is downloaded from npm under its own license.

@@ -29,8 +29,8 @@ export const writeJson = (rel, data) => fs.writeFileSync(p(rel), JSON.stringify(
 export const exists = (rel) => fs.existsSync(p(rel));
 
 // Export settings, used by prep (asset size + frame rate), build (frame quantising), render and finalize.
-// The composition is laid out on a 1080×1920 (portrait) or 1920×1080 (landscape) canvas; HyperFrames
-// renders it at `scale`× device pixels, so scale 2 gives 2160×3840 / 3840×2160 (4K UHD) with the layout
+// The composition is laid out on a 1080×1920 (portrait) or 1920×1080 (landscape) canvas; the renderer
+// draws it at `scale`× pixels, so scale 2 gives 2160×3840 / 3840×2160 (4K UHD) with the layout
 // untouched. Source clips are encoded at the same size so the extra pixels are real, not interpolated.
 export const EXPORT = { fps: 60, scale: 2 }; // 4K60 (user asked 2026-11-13). Instagram-only: { fps: 30, scale: 1 } — 4K60 was once dropped as too heavy for a 16 GB PC
 // HyperFrames --resolution preset for a layout canvas at EXPORT.scale (1 = 1080p, 2 = 4K).
@@ -39,7 +39,8 @@ export const resolutionPreset = (canvas, scale = EXPORT.scale) => {
   return `${canvas.height > canvas.width ? "portrait" : "landscape"}${scale === 2 ? "-4k" : ""}`;
 };
 
-// HyperFrames CLI, pinned to one minor version (tested: 0.8.143) — every doc command uses the same.
+// HyperFrames CLI, pinned to one minor version (tested: 0.8.143–0.8.231) — every doc command uses the
+// same. It transcribes, previews (Studio) and renders with --engine hyperframes; the default render is ffmpeg.
 export const HF = "hyperframes@0.8";
 // Runs `npx -y hyperframes@0.8 …`. Windows needs a shell to start npx.cmd, so arguments are quoted for
 // cmd.exe there; elsewhere no shell is involved and paths with spaces, $ or quotes pass through as-is.
@@ -56,7 +57,7 @@ export const hasFilter = (name) => {
   return new RegExp(`^\\s*\\S+\\s+${name}\\s`, "m").test(filterList);
 };
 
-// The hardware H.264 encoder HyperFrames' --gpu can use here, or null. Builds list nvenc/qsv even on
+// The hardware H.264 encoder that works here (render.mjs, prep.mjs, HyperFrames' --gpu), or null. Builds list nvenc/qsv even on
 // machines without that hardware, so each candidate has to encode one real frame.
 export function gpuEncoder() {
   for (const enc of ["h264_nvenc", "h264_videotoolbox", "h264_qsv"]) {

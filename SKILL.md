@@ -1,6 +1,6 @@
 ---
 name: script-cut-reel
-description: Turn a raw talking-head recording with retakes into a finished, captioned Instagram Reel / short using HyperFrames — compare the transcript against the user's script to drop false starts and repeated takes, open on the strongest hook line with a headline on the first frame, remove silent pauses (protecting recitation), tone-map iPhone HDR, optionally speed up, lay a music bed under the speech, burn in word-highlight captions inside Instagram's safe zones, then loudness-finalize and write a publish package (cover, caption skeleton, upload checklist). Use when the user hands over a raw video (often with mistakes and repeated lines), a script, and optionally an intro clip and background music, and wants a clean reel / short / sermon clip / announcement. Works in German, English, French and the other European languages Parakeet covers, and in Turkish or Arabic via Whisper large-v3.
+description: Turn a raw talking-head recording with retakes into a finished, captioned Instagram Reel / short, rendered in one ffmpeg pass (GPU decode and encode, captions and graphics burned in with libass) — compare the transcript against the user's script to drop false starts and repeated takes, open on the strongest hook line with a headline on the first frame, remove silent pauses (protecting recitation), tone-map iPhone HDR, optionally speed up, lay a music bed under the speech, burn in word-highlight captions inside Instagram's safe zones, then loudness-finalize and write a publish package (cover, caption skeleton, upload checklist). Use when the user hands over a raw video (often with mistakes and repeated lines), a script, and optionally an intro clip and background music, and wants a clean reel / short / sermon clip / announcement. Works in German, English, French and the other European languages Parakeet covers, and in Turkish or Arabic via Whisper large-v3.
 ---
 
 # Script-cut reel
@@ -8,7 +8,10 @@ description: Turn a raw talking-head recording with retakes into a finished, cap
 Raw recording + script (+ music, + intro) → a tight vertical (or landscape) video with retakes
 removed, pauses tightened, the topic on screen from the first frame, captions that follow the voice
 word by word, and restrained graphics placed clear of Instagram's interface — plus a publish package.
-Built and rendered with [HyperFrames](https://www.npmjs.com/package/hyperframes) (HTML → MP4).
+Rendered by ffmpeg in one pass: hardware decode, frame-exact cuts, the punch-in zoom, the graphics as an
+ASS overlay (libass), hardware encode. [HyperFrames](https://www.npmjs.com/package/hyperframes) (HTML → MP4)
+still does the transcription, the Studio preview and, on request, the old browser render
+(`render.mjs --engine hyperframes`).
 
 `<SKILL>` below means this skill's directory. Every script takes `--project <dir>` (default: cwd).
 The reasoning behind the defaults, with sources and evidence grades, is in
@@ -65,7 +68,8 @@ On Linux without Node 22 the installer stops and points to nodejs.org — distri
 too old. When everything is ✓, `node <SKILL>/scripts/selftest.mjs --render` (~1 min) proves the
 whole pipeline on this machine.
 
-Needs Node ≥ 22 (HyperFrames' minimum), ffmpeg ≥ 5.1 with zscale (any full build), internet on first
+Needs Node ≥ 22 (HyperFrames' minimum), ffmpeg ≥ 5.1 with zscale and libass (any full build; ≥ 7 renders
+faster because decode, filters and encode run in parallel threads), internet on first
 use. Always call HyperFrames as `npx -y hyperframes@0.8 …`: without `-y` npx stops to ask before
 installing, and the pinned minor version is the one this skill is tested with.
 
@@ -73,8 +77,8 @@ Turkish, Arabic or another non-European language: transcription uses Whisper lar
 which HyperFrames compiles (whisper.cpp) and downloads (~3 GB) on first use — that needs git, cmake
 and a C++ compiler (Windows: Visual Studio Build Tools); `doctor` shows what's missing.
 
-Low RAM (doctor warns under ~2 GB free) → `render.mjs --workers 1` and tell the user that closing
-apps helps. Long installs: run them in the background and keep working.
+Low RAM (doctor warns under ~2 GB free) only matters for `--engine hyperframes` → `--workers 1`, and
+tell the user that closing apps helps. Long installs: run them in the background and keep working.
 
 ### 2. Project + media
 
@@ -256,12 +260,15 @@ verse or hadith as a moment of its own; `lower` keeps the face visible for short
 
 ```bash
 node <SKILL>/scripts/build.mjs --project <dir> --guides   # safe-zone overlay for checking only
-cd <dir> && npx -y hyperframes@0.8 lint
-npx -y hyperframes@0.8 snapshot --at "0,1.5,6.0,30.0,60.0" --no-end
+node <SKILL>/scripts/stills.mjs --project <dir> --at "0,1.5,6.0,30.0,60.0"
 node <SKILL>/scripts/build.mjs --project <dir>            # rebuild WITHOUT guides before rendering
 ```
 
-`build` prints a QA line — length, first word, wpm, caption reading speed, longest pause — and
+`build` writes `edit/overlay.ass` (the graphics the renderer burns in), `index.html` (the same
+composition for HyperFrames Studio / `--engine hyperframes`) and `edit/timeline.json`. `stills.mjs`
+renders single frames through the real render path — cuts, zoom, overlay — in about half a second each
+(`snapshots/frame-<t>.png` + `snapshots/contact-sheet.jpg`); without `--at` it picks frame 0, the
+hook, the title, each quote card and a two-line caption. `build` prints a QA line — length, first word, wpm, caption reading speed, longest pause — and
 warnings: over 90 s / over 3:00, first word after 0.3 s, a pause > 0.7 s, phrases over 20 chars/s,
 segment edges inside a word, hook/title/refs overlapping in the top band, intro > 2 s. Fix or explain
 each one.
@@ -277,7 +284,8 @@ on and check:
 - after a punch-in the eyes stay put and nothing important is cropped (else adjust `zoom.origin`,
   or lower `zoom.punch`); quote cards show the exact words, marks and source;
 - correct characters („ “ · ş ğ İ), keywords emphasised sparingly.
-One `lint` warning (`composition_file_too_large`) is expected.
+`npx -y hyperframes@0.8 lint` only checks `index.html`, which the default render doesn't use — run it
+before `--engine hyperframes` (one `composition_file_too_large` warning is expected).
 
 ### 7. Render, finalize, package
 
@@ -286,15 +294,27 @@ node <SKILL>/scripts/render.mjs --project <dir> --name <name>   # render → fin
 node <SKILL>/scripts/render.mjs --project <dir> --draft         # quick low-quality preview only
 ```
 
-`render.mjs` picks the fastest settings the machine supports — workers calibrated by HyperFrames,
-GPU encoding (NVENC / VideoToolbox / Quick Sync) when one works — never overwrites an earlier export
-(`<name>.mp4`, `<name>-2.mp4`, …), refuses a build that still has `--guides`, then runs `finalize`
-and `package`. Run it in the background. Time is dominated by HyperFrames capturing one browser
-screenshot per frame. The export is 4K at 60 fps (`--resolution portrait-4k --fps 60`): twice the frames
-at four times the pixels of the old 1080p30 export. The earlier figures (~0.3× realtime for clean frames
-on a mid-range desktop, a 60 s Reel ≈ 3–4 min) were measured at 1080p30; 4K60 has not been benchmarked
-and will be several times slower. For review, prefer Studio (`preview`) or `--draft`, which renders a
-quick 1080p / 30 fps preview.
+`render.mjs` renders with ffmpeg by default: the kept clips are picked frame by frame from the
+prepared 4K60 proxy (GPU decode: CUDA on NVIDIA, VideoToolbox on a Mac), the punch-in zoom is a
+per-frame scale + crop around the eyes, `edit/overlay.ass` is burned in by libass, and the encoder
+(NVENC p4 · VideoToolbox · Quick Sync · else libx264) writes the delivery bitrate directly (quality
+CQ 19, ≤ 60 Mbit/s), so `finalize` only re-muxes the loudness-corrected audio. It mixes the soundtrack
+first (seconds), never overwrites an earlier export (`<name>.mp4`, `<name>-2.mp4`, …), refuses a build
+that still has `--guides`, prints progress and the achieved frames per second, falls back to the CPU
+once if a GPU step fails, then runs `finalize` and `package`. Run it in the background.
+`--start/--end <s>` renders one passage at full quality; `--verbose` prints the ffmpeg command.
+
+Speed: the old HyperFrames path decoded the footage to JPEGs and screenshotted every 4K frame in Chrome
+(444 s for a 53 s 4K60 Reel on the RTX 3060 Ti PC, plus a re-encode in finalize ≈ 9 min). The ffmpeg path
+has no browser in it. On a 2-core cloud machine without any GPU (libx264 for both), the 12.6 s
+self-test Reel took 57 s at 4K60 against 232 s for HyperFrames, and the 1080p30 draft 11 s against 71 s
+(references/rendering.md). On the GPU PC the encoder sets the pace: NVIDIA's published NVENC
+throughput puts a 53 s 4K60 Reel at roughly 25–40 s of encoding. Report the "video … fps" line after
+the first real render there and record it here.
+
+`--draft` renders 1080×1920 at 30 fps with fast encoder settings (`--size 720` for a 720×1280 phone
+preview directly — no second conversion). `--engine hyperframes` renders `index.html` through
+HyperFrames as before (slow; for comparison, or anything the overlay doesn't draw).
 
 `finalize` normalises the finished mix in two passes to −14 LUFS / −1 dBTP (`--lufs -16` for a
 quieter master; no platform publishes a target), copies the video stream (fixing incomplete colour
@@ -310,13 +330,14 @@ Alt text sections** from the transcript at its end: line 1 ≤ ~125 characters w
 first, 2–5 sentences, one send/save CTA, ≤ 5 specific hashtags (Instagram's limit). Then show the
 user the package — the upload checklist matters (auto-captions off, Collab instead of a second upload,
 Trial Reel or not). Nothing is posted by the skill. For the user's phone, also make a 720p/30
-preview (`ffmpeg -vf scale=720:1280 -r 30 …` → `<name>.vorschau-720p.mp4`) and send it with
-SendUserFile; the 4K master is too big. Archiving on the NAS or a share link → `ugreen-nas` skill.
+preview (`render.mjs --draft --size 720 --name <name>-vorschau`, or `ffmpeg -vf scale=720:1280 -r 30 …`
+on the master → `<name>.vorschau-720p.mp4`) and send it with SendUserFile; the 4K master is too big. Archiving on the NAS or a share link → `ugreen-nas` skill.
 
 **Review loop with this user (2026-11-27, four rounds):** always send a `--draft` 720p preview first
 and start the 4K render only after an explicit OK — twice a 4K render had to be killed for changes.
-Measured on this PC (RTX 3060 Ti): draft 53 s Reel 130–520 s, 4K60 render 444 s + finalize
-re-encode (114 → 57 Mbit/s) ≈ 9 min total, 380 MB. A draft overwrites `out/reel-draft.mp4`; name the
+Measured on this PC (RTX 3060 Ti) with the old HyperFrames path: draft 53 s Reel 130–520 s, 4K60 render
+444 s + finalize re-encode (114 → 57 Mbit/s) ≈ 9 min total, 380 MB. With the ffmpeg path a draft is
+seconds, so send drafts freely; the 4K-only-after-OK rule still saves the user's waiting time. A draft overwrites `out/reel-draft.mp4`; name the
 phone copies `reel-draftN.vorschau-720p.mp4`. Before sending a draft, check it yourself: the
 centre-line contact sheet, the first 0.5 s (no lip-lick), captions clear of the chin, and that the
 caption words match what is said. The user reviews by phone over Remote Control and answers by
@@ -332,7 +353,8 @@ Chrome as read-only. If the user asks for Drive: upload a ≤ 6.5 MB two-pass 72
 (`-b:v 860k`, AAC 96k for 53 s) into a dated Drive folder and put the master on the NAS.
 The cover: `package.mjs` now skips the black first frames when `startFade` is set.
 
-If the user wants to render themselves, start Studio (`npx -y hyperframes@0.8 preview <dir>` — in
+If the user wants to render themselves in HyperFrames (Studio previews `index.html`, not the ffmpeg
+overlay — the two match closely but not to the pixel), start Studio (`npx -y hyperframes@0.8 preview <dir>` — in
 desktop apps use a launch config with `--foreground --no-open --port 3002`), point them to
 **Export** (top right), then run `finalize.mjs <export>` and `package.mjs <export>.final.mp4` on it.
 
@@ -487,5 +509,7 @@ profile-grid crop (y 240–1680):
 
 - [references/project-schema.md](references/project-schema.md) — every `project.json` field
 - [references/gotchas.md](references/gotchas.md) — failures already hit (Windows, ASR, HDR, lint, rendering)
+- [references/rendering.md](references/rendering.md) — why the render runs in ffmpeg, how the overlay
+  reproduces the HTML, measured speeds, and the alternatives that were ruled out (with sources)
 - [references/research-2026-10.md](references/research-2026-10.md) — the research behind the defaults
   (hooks, retention, captions, safe zones, loudness, ranking), with sources and evidence grades

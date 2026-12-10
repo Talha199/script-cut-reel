@@ -1,5 +1,6 @@
-// Checks that this machine can run the skill — Node, ffmpeg with every filter the scripts use, the
-// HyperFrames CLI and its browser, the transcription model — and says how to fix what's missing.
+// Checks that this machine can run the skill — Node, ffmpeg with every filter the scripts use (libass
+// for the renderer), GPU encode/decode, the HyperFrames CLI (transcription, Studio preview, the optional
+// HyperFrames render) and its browser, the transcription model — and says how to fix what's missing.
 //   node <skill>/scripts/doctor.mjs [--skip-model]
 // Exit code 1 if something required is missing. Then `selftest.mjs` runs the whole pipeline.
 import { spawnSync } from "node:child_process";
@@ -29,14 +30,29 @@ for (const bin of ["ffmpeg", "ffprobe"]) {
 if (haveFfmpeg) {
   const required = ["silencedetect", "volumedetect", "loudnorm", "atempo", "afade", "aecho", "aeval", "aevalsrc", "anoisesrc",
     "asendcmd", "bandpass", "lowpass", "highpass", "afftdn", "deesser", "acompressor", "asoftclip", "amerge", "pan", "apad",
-    "concat", "scale", "crop", "pad", "fps", "setsar", "setparams", "eq", "hstack", "split", "trim"];
+    "concat", "scale", "crop", "pad", "fps", "setsar", "setparams", "eq", "hstack", "split", "trim",
+    "select", "setpts", "tpad", "asplit", "atrim", "asetpts", "aresample", "aformat", "amix", "adelay", "volume"];
   const missing = required.filter((f) => !hasFilter(f));
   missing.length ? fail(`ffmpeg lacks filters: ${missing.join(", ")}`, `ffmpeg is too old or minimal (needs ≥ 5.1). ${FFMPEG_FIX}`) : ok(`ffmpeg has all ${required.length} filters the scripts use`);
+  // The renderer burns the graphics in with libass; builds without it (some minimal/static ones) can't render.
+  hasFilter("ass") ? ok("libass (ass filter): the renderer's captions and graphics")
+    : fail("ffmpeg has no ass filter (built without libass) — render.mjs can't draw captions", "use a full build. Windows: winget install Gyan.FFmpeg · macOS: brew install ffmpeg-full · Debian/Ubuntu: sudo apt install ffmpeg");
+  const major = Number((spawnSync("ffmpeg", ["-hide_banner", "-version"], { encoding: "utf8" }).stdout ?? "").match(/ffmpeg version n?(\d+)\./)?.[1] ?? 99);
+  if (major < 7) warn(`ffmpeg ${major}: works, but ≥ 7 runs decode, filters and encode in parallel threads (faster renders) and converts overlay colours exactly`);
   hasFilter("zscale") && hasFilter("tonemap") ? ok("zscale + tonemap (iPhone HDR → SDR)")
     : warn("no zscale/tonemap — HDR phone video can't be tone-mapped and will look grey. A full build has them: " + FFMPEG_FIX);
   const enc = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" }).stdout ?? "";
   const gpu = gpuEncoder();
-  gpu ? ok(`GPU video encoder ${gpu} (render.mjs uses it: encoding ~2.5× faster)`) : warn("no hardware H.264 encoder found — renders encode on the CPU (slower, same result)");
+  gpu ? ok(`GPU video encoder ${gpu} (render.mjs and prep.mjs use it)`) : warn("no hardware H.264 encoder found — renders encode on the CPU (several times slower at 4K, same result)");
+  const accel = gpu === "h264_nvenc" ? "cuda" : gpu === "h264_videotoolbox" ? "videotoolbox" : null;
+  if (accel) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scr-doctor-"));
+    const clip = path.join(dir, "t.mp4");
+    spawnSync("ffmpeg", ["-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:d=0.2", "-c:v", "libx264", "-pix_fmt", "yuv420p", clip]);
+    const d = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-hwaccel", accel, "-i", clip, "-f", "null", "-"], { encoding: "utf8" });
+    d.status === 0 ? ok(`GPU video decode (-hwaccel ${accel})`) : warn(`-hwaccel ${accel} doesn't decode here — renders decode on the CPU`);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
   for (const e of ["libx264", "aac"]) new RegExp(`\\s${e}\\s`).test(enc) ? ok(`encoder ${e}`) : fail(`ffmpeg has no ${e} encoder`, FFMPEG_FIX);
 }
 
