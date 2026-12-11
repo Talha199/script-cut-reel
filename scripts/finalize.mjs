@@ -48,7 +48,7 @@ const m1 = measure(input, `loudnorm=I=${I}:TP=${TP}:LRA=${LRA}:print_format=json
 console.log(`measured: ${m1.input_i} LUFS · ${m1.input_tp} dBTP · LRA ${m1.input_lra}`);
 ff(["-i", input, "-map", "0:v:0", "-map", "0:a:0", ...VIDEO,
   "-af", `loudnorm=I=${I}:TP=${TP}:LRA=${LRA}:measured_I=${m1.input_i}:measured_TP=${m1.input_tp}:measured_LRA=${m1.input_lra}:measured_thresh=${m1.input_thresh}:offset=${m1.target_offset}:linear=true`,
-  "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", output]);
+  "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", output]);
 
 // ── QA ──
 const info = probe(output);

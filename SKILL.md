@@ -309,8 +309,10 @@ Speed: the old HyperFrames path decoded the footage to JPEGs and screenshotted e
 has no browser in it. On a 2-core cloud machine without any GPU (libx264 for both), the 12.6 s
 self-test Reel took 57 s at 4K60 against 232 s for HyperFrames, and the 1080p30 draft 11 s against 71 s
 (references/rendering.md). On the GPU PC the encoder sets the pace: NVIDIA's published NVENC
-throughput puts a 53 s 4K60 Reel at roughly 25–40 s of encoding. Report the "video … fps" line after
-the first real render there and record it here.
+throughput puts a 53 s 4K60 Reel at roughly 25–40 s of encoding. **Measured on the RTX 3060 Ti PC
+(2026-12-11, 55.3 s Reel, 1.16× reframe, CUDA decode + h264_nvenc):** 4K60 render 88 s (video 39 fps,
+0.62× realtime), finalize + package 14 s → 102 s in all against ≈ 9 min before; the 720p draft
+(`--draft --size 720`) 26–30 s (58–70 fps). The encoder, not the 4K decode + scale, is the limit.
 
 `--draft` renders 1080×1920 at 30 fps with fast encoder settings (`--size 720` for a 720×1280 phone
 preview directly — no second conversion). `--engine hyperframes` renders `index.html` through

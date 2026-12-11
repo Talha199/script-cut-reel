@@ -41,6 +41,15 @@
 
 ## Media
 
+- **Rotation flag** (2026-12-04 camera clip "…_C413.mp4"): stored 3840×2160 HEVC 24 fps
+  with `display_matrix rotation=-90`, i.e. portrait. ffprobe's width/height are the stored ones,
+  ffmpeg's decoded frames are rotated — a script that reads raw frames with the probed size gets
+  vertical streaks. `recenter.py` now swaps W/H for ±90°; do the same in any new raw-frame reader.
+- **Voice in one channel only** (same clip): stereo PCM with the left channel digital silence and the
+  wireless mic on the right. The first 4K master had the voice in one ear and the user heard at once
+  that it was worse than the original. `prep` now detects it (`media.main.oneSided`) and puts the live
+  channel on both. When the user says "the audio is worse than my video", check per-channel levels
+  first (`astats=measure_perchannel=RMS_level`), then loudness and peaks.
 - iPhone recordings: HEVC 1728×3072 @ 59.94 plus extra streams (an mjpeg thumbnail counted as
   "video", several data streams). Always `-map 0:v:0 -map 0:a:0`.
 - Re-encode with `-g 30 -keyint_min 30`; sparse-GOP sources freeze on seek in the renderer.
@@ -81,6 +90,24 @@
 - Small words get dropped ("Hier ist [es] in 60 Sekunden", "sondern [mit dem] Herzen") — repair
   with `captionFixes` from the script, but only if the audio actually contains them.
 - Filler artifacts at the end ("barakato **and** und") → `captionFixes: ""`.
+- **Edge words vanish from the captions** (2026-12-04, shipped once in a 4K master): a caption word
+  belongs to the segment that contains its ASR *midpoint*. With segment edges set from the waveform,
+  the early/late ASR times put the first or last word of a segment outside it — "Du", "Der",
+  "Sekunden!", "Herzen.", "Freitag!" were missing. `build` now warns "caption word … dropped at the
+  edge of segment"; fix by moving those words' times in `edit/transcript.json` to the waveform
+  (shift the following words too so the order stays right; keep `transcript.asr-original.json`).
+  Always read the caption list in `edit/timeline.json` (`captions[].text`) before a 4K render.
+- **A whole chunk can come back empty** (2026-12-11): HyperFrames transcribes in chunks, and the last
+  chunk of a 133 s clip (116.8–133 s) returned `"words": []` although it held the closing du'a, the
+  salam and "Einen gesegneten Freitag!" at speech level. The user was told the ending was missing.
+  Before saying anything is "not in the recording", compare the transcript's coverage with
+  `edit/silences.json` (sound between silences = speech) and re-transcribe a suspect stretch on its
+  own (`ffmpeg -ss <t> -i edit/main.wav -c copy part.wav` → `hyperframes transcribe part.wav`), then
+  append its words (offset by `<t>`) to `edit/transcript.json`.
+- Parakeet can merge a short word into silence ("[Mich] hast du aus Feuer") — Whisper large-v3 via
+  faster-whisper (cached in `~/.cache/huggingface`) is a good second opinion: pass a numpy array (its
+  `av.open` breaks on file paths here), `device="cpu", compute_type="int8"` (no cuBLAS 12 DLL), and
+  `KMP_DUPLICATE_LIB_OK=TRUE`.
 
 ## HyperFrames lint / render
 

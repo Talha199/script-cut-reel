@@ -86,7 +86,21 @@ const VIDEO_OUT = [...(NVENC ? ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", 
   : ["-c:v", "libx264", "-preset", "medium", "-crf", "18"]), "-g", String(EXPORT.fps), "-keyint_min", String(EXPORT.fps), "-pix_fmt", "yuv420p",
   "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
 console.log(`video encode: ${NVENC ? "GPU (h264_nvenc, CUDA decode)" : "CPU (libx264)"}`);
-const AUDIO_OUT = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"];
+const AUDIO_OUT = ["-c:a", "aac", "-b:a", "320k", "-ar", "48000"];
+
+// Cameras with a wireless mic often record it into ONE channel of a stereo track (2026-12-04 clip: left
+// digital silence, right the voice). Left alone, the Reel has the voice in one ear only and sounds thin
+// on phones. Measure both channels; when one is silent, put the live one on both.
+function oneSidedFix(src) {
+  const r = spawnSync("ffmpeg", ["-hide_banner", "-t", "120", "-i", src, "-map", "0:a:0", "-af",
+    "astats=measure_perchannel=RMS_level:measure_overall=none", "-f", "null", "-"], { encoding: "utf8" });
+  const rms = [...(r.stderr ?? "").matchAll(/RMS level dB: (-inf|-?[\d.]+)/g)].map((m) => (m[1] === "-inf" ? -Infinity : Number(m[1])));
+  if (rms.length !== 2) return null;
+  const [l, rt] = rms;
+  if (l < -60 && rt > -45) return { stereo: "pan=stereo|c0=c1|c1=c1", mono: "pan=mono|c0=c1", live: "right" };
+  if (rt < -60 && l > -45) return { stereo: "pan=stereo|c0=c0|c1=c0", mono: "pan=mono|c0=c0", live: "left" };
+  return null;
+}
 
 const media = exists("edit/media.json") ? readJson("edit/media.json") : {};
 fs.mkdirSync(p("assets"), { recursive: true });
@@ -101,12 +115,14 @@ if (typeof args.main === "string") {
   const grade = typeof args.grade === "string" ? args.grade : null;
   const clean = !!args.clean;
   const fitMode = args.fit === "pad" ? "pad" : "crop";
-  ff(["-i", args.main, "-map", "0:a:0", "-vn", ...(clean ? ["-af", CLEAN] : []), "-ac", "1", "-ar", "16000", p("edit/main.wav")]);
+  const side = oneSidedFix(args.main);
+  if (side) console.warn(`! main: the audio is in the ${side.live} channel only — using it on both channels`);
+  ff(["-i", args.main, "-map", "0:a:0", "-vn", "-af", [side?.mono, clean && CLEAN].filter(Boolean).join(",") || "anull", "-ac", "1", "-ar", "16000", p("edit/main.wav")]);
   const { hdr, vf } = videoChain(info, canvas, fitMode, "main", [`setpts=PTS/${speed}`, grade]);
-  media.main = { source: path.resolve(args.main), file: "assets/main.mp4", ...info, speed, grade, clean, fit: fitMode, tonemapped: hdr, canvas, scale: EXPORT.scale, reframe };
+  media.main = { source: path.resolve(args.main), file: "assets/main.mp4", ...info, speed, grade, clean, oneSided: side?.live ?? null, fit: fitMode, tonemapped: hdr, canvas, scale: EXPORT.scale, reframe };
   if (!args["audio-only"]) {
     ff([...HWDEC, "-i", args.main, "-map", "0:v:0", "-map", "0:a:0", "-vf", vf, ...VIDEO_OUT,
-      "-af", [clean && CLEAN, speed !== 1 && `atempo=${speed}`, LOUDNORM].filter(Boolean).join(","), ...AUDIO_OUT, "-movflags", "+faststart", p("assets/main.mp4")]);
+      "-af", [side?.stereo, clean && CLEAN, speed !== 1 && `atempo=${speed}`, LOUDNORM].filter(Boolean).join(","), ...AUDIO_OUT, "-movflags", "+faststart", p("assets/main.mp4")]);
   }
 }
 

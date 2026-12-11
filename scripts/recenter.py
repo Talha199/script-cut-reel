@@ -20,8 +20,13 @@ ap.add_argument("--track-only", action="store_true")
 a = ap.parse_args()
 
 pr = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                                         "stream=width,height,r_frame_rate,nb_frames", "-of", "json", a.inp]))["streams"][0]
+                                         "stream=width,height,r_frame_rate,nb_frames:stream_side_data=rotation",
+                                         "-of", "json", a.inp]))["streams"][0]
 W, H, rate = pr["width"], pr["height"], pr["r_frame_rate"]
+# phones/cameras store portrait as landscape + a rotation flag; ffmpeg's frames come out rotated
+rot = next((int(d.get("rotation", 0)) for d in pr.get("side_data_list", []) if "rotation" in d), 0)
+if abs(rot) % 180 == 90:
+    W, H = H, W
 fps = eval(rate)
 
 # ---- pass 1: face track on a small copy

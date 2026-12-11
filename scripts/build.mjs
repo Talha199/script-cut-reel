@@ -175,7 +175,12 @@ const capWords = [];
 srcWords.forEach((w) => {
   if (!w.text) return;
   const clip = nearestClip((w.start + w.end) / 2);
-  if (!clip) return;
+  if (!clip) {
+    // ASR puts words at a cut ~0.3 s early/late, so a word spoken just inside a segment can be dropped silently
+    const near = project.segments.findIndex((s) => w.end > s.in - 0.35 && w.start < s.out + 0.35);
+    if (near >= 0) warn(`caption word "${w.text}" (${w.start}–${w.end}) dropped at the edge of segment ${near} (${project.segments[near].in}–${project.segments[near].out}) — if it is spoken inside, move its time in edit/transcript.json to the waveform (keep word order); if it was cut on purpose, ignore`);
+    return;
+  }
   const start = mapIn(clip, w.start);
   const end = Math.max(mapIn(clip, w.end), start + 0.08);
   capWords.push({ text: w.text.trim(), start, end, src: w.start, seg: clip.seg, em: w.em });
