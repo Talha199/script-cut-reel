@@ -28,6 +28,36 @@ The reasoning behind the defaults, with sources and evidence grades, is in
 
 If something is missing, ask once; don't block on optional inputs.
 
+## On the user's Linux PC (Fedora, RTX 3060 Ti) — read this before the Windows-flavoured notes below
+
+Set up 2026-12-17 without sudo (the user's sudo needs a password Claude can't type):
+- **Node 24** lives in `~/.local/opt/node` (symlinked into `~/.local/bin`) — not from dnf.
+- **Python scripts** (`face.py`, `recenter.py`, `matte.py`): run them with
+  `~/.local/share/script-cut-reel/venv/bin/python` (keep `-I` where shown), not plain `python`. That venv
+  is **Python 3.12** (from `uv`, in `~/.local/share/uv`) because Fedora's 3.15 is too new for onnxruntime,
+  PyAV and the CUDA wheels. It holds OpenCV 5 (YuNet face detection), faster-whisper + cuBLAS/cuDNN wheels
+  (GPU Whisper, Silero speech check). The node scripts find it themselves (`pythonBin()` in lib.mjs;
+  override with `SCR_PYTHON`). `matte.py` also needs `torch` — **not** installed yet: `pip install` it
+  into that venv when the user first wants the background step.
+- **OpenCV 5 has no Haar cascades** — the old Haar code would crash here; `facedet.py` uses YuNet
+  (`models/face_detection_yunet_2023mar.onnx`, MIT, in the repo).
+- **System packages:** the installer's apt steps don't apply; anything from Fedora needs
+  `sudo dnf install …` — give the user the command to run themselves. git, cmake and g++ are present
+  (enough for the Whisper build that Turkish needs).
+- **ffmpeg 9 (/usr/bin)** has NVENC/CUDA, zscale and libass. `install.sh` may still print "no zscale" /
+  "no libass": a false alarm (`grep -q` + `pipefail` racing ffmpeg's SIGPIPE). Trust `doctor.mjs`.
+- **Folders:** the Windows paths below (`~/Desktop/reels`, `~/Desktop/Desktop/Müzik`) don't exist here.
+  Put reel projects in `~/Videos/reels/<YYYY-MM-DD>-<clip>/`; look for music in `~/Music` and `~/Downloads`.
+- **No `ugreen-nas` skill on this PC:** ask the user how the raw clip arrives and where the reel goes.
+- Ignore Windows-only advice (PowerShell, `install.ps1`, Visual Studio Build Tools, Studio holding files open).
+- **Ask before running `selftest.mjs --render`** — the user stopped it during setup (2026-12-17).
+- **Measured here (2026-12-18, 73 s German DJI clip):** Parakeet 9 s; Whisper large-v3 on the GPU ≈ 4 s
+  + 4.5 s model load (18× real time); recenter track 13 s for the whole clip (YuNet; Haar needed 21 s,
+  wobbled 22 % more and wanted zoom 1.15 vs 1.12).
+- **Forced alignment (wav2vec2 / MMS) was tested and rejected (2026-12-18):** against the waveform it
+  improved word starts after pauses only 240 → 208 ms mean error, made word ends worse (354 → 457 ms) and
+  took 5 min on the CPU. Don't re-propose it; the waveform-based silence cuts already handle edges.
+
 **Raw clip on the NAS / reel to the NAS → load the `ugreen-nas` skill first.** When the recording is
 "on the UGREEN", "on the SD card", in a `DCIM/DJI_00x` folder, or the user wants the finished reel
 put on the NAS or a link to it, follow `~/.claude/skills/ugreen-nas/SKILL.md`: download via the web
@@ -61,7 +91,7 @@ copy is already installed), and ends with the doctor and a render self-test:
 
 ```bash
 powershell -ExecutionPolicy Bypass -File "<SKILL>/install.ps1" -DepsOnly -Yes   # Windows (-SkipModel: no Parakeet)
-bash "<SKILL>/install.sh" --deps-only --yes                                    # macOS / Linux (--skip-model)
+bash "<SKILL>/install.sh" --deps-only --yes   # macOS / Linux (--skip-model, --skip-python, --no-selftest; Fedora: dnf)
 ```
 
 On Linux without Node 22 the installer stops and points to nodejs.org — distribution packages are
@@ -88,7 +118,9 @@ node <SKILL>/scripts/prep.mjs --project <dir> --main <raw> [--music <music>] [--
 ```
 
 `prep` writes `edit/main.wav` first (16 kHz, raw timing), then re-encodes everything to the export size
-and rate: 4K UHD at 60 fps (portrait → 2160×3840, landscape → 3840×2160; `EXPORT` in `scripts/lib.mjs`,
+and rate — **only the kept segments ±1 s once `edit/project.json` has segments** (`media.main.ranges` maps
+times; `build` says when a segment moved outside and prep must re-run; `--full` encodes everything) —
+at 4K UHD 60 fps (portrait → 2160×3840, landscape → 3840×2160; `EXPORT` in `scripts/lib.mjs`,
 `scale: 2` on a 1080×1920 / 1920×1080 layout canvas) with a 1-second GOP, BT.709 colour and −16 LUFS
 audio. Footage below 2160 px wide is upscaled (prep warns), and 30 fps footage gets duplicated frames at 60 fps:
 - **HDR** (iPhone HLG, PQ) is detected and tone-mapped to SDR automatically — untreated it looks grey.
@@ -110,39 +142,43 @@ The main re-encode takes minutes: run it in the background and transcribe meanwh
 (`prep --main <raw> --audio-only` gives you the WAV in seconds).
 
 **Face and framing — always, before the first full prep** (once `project.json` has segments, so only
-kept footage is measured; a first pass over the whole file is fine too):
+kept footage is measured and encoded). **Default: one fixed crop, no face tracking.** The user had the
+tracked version removed twice (2026-12-18 reel, 2026-12-25 "Yüz takibini kaldır"): the crop following
+the head makes the wall behind drift. Measure once, centre once, then the frame stands still:
 
 ```bash
 python <SKILL>/scripts/face.py --project <dir> [--cuts <t1,t2>]   # --cuts: where joined files / camera moves start
 node <SKILL>/scripts/prep.mjs --project <dir> --main <raw> --reframe auto
 ```
 
-`face.py` (OpenCV, `pip install opencv-python`) samples the face in each shot and picks the smallest
+`face.py` (OpenCV ≥ 4.8, YuNet via `facedet.py`) samples the face in each shot and picks the smallest
 zoom that **centres the face horizontally** and **lifts the chin above the caption band** (y ≈ 0.53);
 each shot gets its own crop, so a speaker who moved between recordings lands in the same place. A
-phone propped off-centre is the norm, not the exception — never ship without checking this. It
+phone propped off-centre is the norm, not the exception — so never skip the fixed centring either. It
 prints the upscale; above ~1.5× the picture gets soft, so say so. `build` then anchors zooms at the
 measured eyes and warns if a two-line caption would still cover the chin.
 
-**The speaker must be centred in every frame — a hard requirement from the user, repeated many
-times.** A fixed crop per shot is not enough: speakers sway 2–4 % left and right within one
-recording, and the user sees it. Default for a single-camera talking head: track the face and bake a
-smooth centring crop into the main clip *before* prep, then prep without `--reframe`:
+**Verify on the draft**: a contact sheet of ~12 frames with a red centre line
+(`drawbox=x=iw/2-1:w=2:h=ih:color=red`) — the face must sit on the line (a natural sway of 2–4 % is fine),
+the wall must not move between frames, and no caption may touch the chin or mouth.
+
+**Face tracking — only when the user asks for it** (e.g. a speaker who walks around). The crop then
+follows the face frame by frame inside prep's own encode:
 
 ```bash
-python -I <SKILL>/scripts/recenter.py <raw-or-composited.mp4> raw/<clip>-zentriert.mp4 [--chin 0.52] [--zoom 1.19]
-#   --track-only first: writes <out>.centre.json (per-sample face x) — read it; a swing at the very start
-#   (speaker sitting down) is fine if it lies before segment 0
-node <SKILL>/scripts/prep.mjs --project <dir> --main raw/<clip>-zentriert.mp4 ...   # no --reframe
-python <SKILL>/scripts/face.py --project <dir>        # re-measure for build's zoom origin; expect zoom 1.0
+python -I <SKILL>/scripts/recenter.py --project <dir> [--main <raw>] [--chin 0.52] [--zoom auto|1.19] [--max-zoom 1.3]
+#   → edit/centre.json: read zoom, maxOffCentre, upscale; a swing at the very start (sitting down) is fine before segment 0
+node <SKILL>/scripts/prep.mjs --project <dir> --main <raw> --reframe track [--music …] [--intro hutbe]
 ```
 
-`recenter.py` detects the face ~10×/s (Haar, upper half of the frame, nearest to the last position —
-a hand on the chest is not a face), smooths the track (Gaussian σ 0.5 s, so the crop glides) and holds
-the vertical position constant with the chin at 0.52 of the height (the head doesn't bob; captions sit
-below the chin). It outputs 2160×3840 directly. **Verify on the draft**: a contact sheet of ~12
-frames with a red centre line (`drawbox=x=iw/2-1:w=2:h=ih:color=red`) — the nose must sit on the line
-in every tile, and no caption may touch the chin or mouth.
+`recenter.py` detects the face ~10×/s on a small copy of the kept segments ±2 s (YuNet, upper ~70 % of
+the frame, nearest to the last position), drops outliers, smooths each kept stretch (Gaussian σ 0.5 s,
+so the crop glides; between takes it may jump, under the jump cut), picks the smallest zoom that
+centres ~98 % of samples and puts the chin at 0.52 of the height, and holds the vertical position
+constant (the head doesn't bob). prep writes `edit/centre.cmd` (crop x per frame) and crops the
+full-resolution source before scaling; `build` takes the eye line from it for the zoom origin and checks
+the chin against the captions. The old full re-encode still exists: `recenter.py <in> <out> --bake`
+(e.g. after `matte.py`).
 
 ### 3. Transcribe, read it against the script, choose takes and the hook
 
@@ -153,8 +189,12 @@ node <SKILL>/scripts/lines.mjs --project <dir>
 
 The engine follows the language: Parakeet for its 25 European languages (German, English, French, …
 — fast, precise word times), Whisper large-v3 for everything else, Turkish included (Parakeet has no
-Turkish or Arabic). Neither transcribes Arabic phrases inside German/Turkish speech reliably —
-that's what audit item 1 is for.
+Turkish or Arabic). Whisper runs on the NVIDIA GPU through faster-whisper (`whisper_gpu.py`, ~18× real
+time on the RTX 3060 Ti) when the helper Python has it, else on the CPU via HyperFrames' whisper.cpp;
+`--no-gpu` forces the CPU. Neither engine transcribes Arabic phrases inside German/Turkish speech reliably —
+that's what audit items 0 and 1 are for. Whisper wrote "Freitags-Predigt" and kept "sie" where Parakeet
+wrote "Freitagsfredig" and dropped it — a useful second opinion on a doubtful German line
+(`whisper_gpu.py edit/main.wav out.json --language de`).
 
 `lines` prints the transcript split at pauses with **raw** timestamps and word indices. Walk it
 alongside the script and build a table for the user: raw range · content · keep/cut · why.
@@ -196,7 +236,13 @@ node <SKILL>/scripts/silences.mjs --project <dir>   # threshold from the measure
 node <SKILL>/scripts/audit.mjs --project <dir>      # after project.json has segments
 ```
 
-`audit` reports three things inside the kept segments:
+`audit` reports:
+0. **Speech without words — over the whole recording** (Silero VAD from faster-whisper vs the transcript):
+   every stretch ≥ 1 s the detector hears as voice but no word covers. An empty ASR chunk shows up here
+   (it once lost a closing du'a), and so does a salawat Parakeet dropped. **Before telling the user
+   anything "isn't in the recording", read this list** and re-transcribe such a stretch on its own.
+
+Then inside the kept segments:
 1. **Untranscribed speech** — loud gaps between transcript words. Typical: an Arabic phrase
    ("sallallahu alayhi wa sallam") inside German speech, a name, a quote in another language.
    That audio must stay; add a `captionInserts` entry (e.g. `"(s)"`) spanning the gap.
@@ -326,8 +372,8 @@ tags; re-encoding at CRF 18, ≤ 60 Mbit/s, only above 80 Mbit/s) and checks siz
 ([Ayrshare](https://app.ayrshare.com/docs/media-guidelines/instagram)), so a 4K master gets downscaled or
 refused on upload. YouTube's recommended range for 4K 60 fps SDR is 53–68 Mbit/s
 ([YouTube Help](https://support.google.com/youtube/answer/1722171)). For an Instagram-only upload, set
-`EXPORT = { fps: 30, scale: 1 }` in `scripts/lib.mjs` and `--max-mbps 25`. `package` grabs the cover (frame 0 when the hook is on
-it) plus a preview of the 3:4 grid crop, and writes `<name>.publish.md`. **Fill in its Caption and
+`EXPORT = { fps: 30, scale: 1 }` in `scripts/lib.mjs` and `--max-mbps 25`. `package` grabs the cover (frame 0; then make the
+clean one with `--cover-raw`, see "Cover" below) plus a preview of the 3:4 grid crop, and writes `<name>.publish.md`. **Fill in its Caption and
 Alt text sections** from the transcript at its end: line 1 ≤ ~125 characters with the topic keyword
 first, 2–5 sentences, one send/save CTA, ≤ 5 specific hashtags (Instagram's limit). Then show the
 user the package — the upload checklist matters (auto-captions off, Collab instead of a second upload,
@@ -353,7 +399,21 @@ Google Drive does *not* work for the master from here: the Drive connector takes
 `file_upload` ≤ 10 MB, there is no Drive for Desktop on this PC, and computer use (if enabled) treats
 Chrome as read-only. If the user asks for Drive: upload a ≤ 6.5 MB two-pass 720p preview
 (`-b:v 860k`, AAC 96k for 53 s) into a dated Drive folder and put the master on the NAS.
-The cover: `package.mjs` now skips the black first frames when `startFade` is set.
+
+**Cover — a clean frame without text (user's choice, 2026-12-18 and 2026-12-25).** Speaker looking into the
+camera, eyes open, **mouth closed**, face centred, no hook, title or captions. The best spot is the
+silence right after the opener or between two takes: tile the frames of a pause
+(`ffmpeg -ss <a> -t 0.5 -i <raw> -vf "fps=30,scale=300:-1,tile=5x3"`), pick one, then
+
+```bash
+node <SKILL>/scripts/package.mjs out/<name>.final.mp4 --cover-raw <raw seconds>
+```
+
+It takes the frame from the prepared footage (same crop and grade as the Reel, no overlay) →
+`<name>.cover.jpg` + `cover-grid.jpg`, and keeps the first frame with the headline as
+`<name>.cover-mit-hook.jpg`. The time must lie inside a kept segment ±1 s. Look at the picture, then send
+it with the phone preview. Run it before filling in the `.publish.md`: it rewrites that file. Without
+`--cover-raw` the cover is frame 0 (with `startFade`, the first frame after the fade).
 
 If the user wants to render themselves in HyperFrames (Studio previews `index.html`, not the ffmpeg
 overlay — the two match closely but not to the pixel), start Studio (`npx -y hyperframes@0.8 preview <dir>` — in
@@ -393,6 +453,16 @@ suit a bed under speech best. Copyright is not a concern for the user.
   Derdime (Enstrümantal) - Nüvaz Müzik" (used 2026-11-27, steady from 0 s), "Ey Allahım Beni Senden
   Ayırma - Enstrumental ilahi", "İlahi - Fon Müzik - Mevlam Sana Ersem Diye" (72 s only), "Allahu
   Allah Enstrumental İlahi.mp4", "Ney fon müzikleri - Çağırırım ey dost seni".
+- **Nothing suitable at hand, or the user wants a choice** (2026-12-25: "instrumental kanun ilahi, sample
+  from all of them"): search the iTunes (`itunes.apple.com/search`, `country=TR`) and Deezer
+  (`api.deezer.com/search`) APIs, both give 30 s previews. Drop previews with a voice (Silero VAD), put
+  ~12 samples of 12 s into one 720p video with a big number and the title on each, send it, let the user pick a
+  number. A rich source: Ahmet Hakkı Turabi, "Sâz-ı Dil Enstrümantal İlahiler". Used: "Ben Bir Yakub İdim",
+  `music.start` 30.5.
+- **Full track:** the user allowed yt-dlp (`~/.local/share/yt-dlp-venv/bin/yt-dlp --js-runtimes node -x
+  --audio-format mp3`), preferably from the label's channel. Cross-correlate it with the chosen preview (≥ 0.95 =
+  same recording) and run the voice check over the whole track. For a draft the preview may loop; the
+  master needs the full track. It is a commercial recording: say once that Instagram may mute it.
 - Measure the level every ~10 s (`volumedetect`): orchestral tracks often open near-silent for 10–20 s
   — set `music.start` past that, or the intro card plays over silence.
 
@@ -477,8 +547,9 @@ Propose a default, explain the trade-off in one line, and ask:
 | "Show the verse/quote on screen" | Only if it passes the quote-card rules; otherwise say why (paraphrase, unknown source) and offer the caption emphasis instead. |
 | "Add sound effects" / "louder" / "quieter" / "no whoosh on zooms" | `"sfx": true`; `sfx.level` 0.5–1.5; `"sfx": {"punch": false}`. Different sound → see "Sound effects". |
 | "Music louder/quieter" | `music.bed` (0.06–0.15; 0.10 ≈ −20 dB under the voice), `music.intro`. |
-| "Captions higher/lower" | `captions.bottom` (600 default — the user found 680 sitting on the face; ≥ 600 keeps clear of Instagram's caption text, so go lower only with a reason). Captions on the face → also move the face up: `recenter.py --chin 0.50`. |
-| "Not centred" | Never acceptable. `recenter.py` (smooth face tracking) on the main clip, prep without `--reframe`, verify with the red-centre-line contact sheet. |
+| "Captions higher/lower" | `captions.bottom` (600 default — the user found 680 sitting on the face; ≥ 600 keeps clear of Instagram's caption text, so go lower only with a reason). Captions on the face → also move the face up: a slightly larger fixed crop (`prep --reframe <zoom>` with `--focus-y`). |
+| "Remove the face tracking" | `face.py`, `prep --main <raw> --reframe auto`, rebuild. |
+| "Not centred" | `face.py` then `prep --reframe auto` (one fixed, centred crop), verify with the red-centre-line contact sheet. Tracking only if the user asks for it. |
 | "Make a TikTok/Shorts version" | Upload the same final file: the caption band and title clear TikTok's and Shorts' interfaces too (third-party measurements). |
 | "Two hook versions to test" | Build twice with different first segment / `hook`, render both, suggest a Trial Reel for one. |
 | "It's longer than the 60 s the hook promises" | say so with numbers; offer speed-up, dropping a paragraph, or tighter silences. |
