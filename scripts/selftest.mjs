@@ -122,6 +122,9 @@ if (args.render) {
     const qa = json("out/selftest.final.qa.json");
     expect(qa.issues.length === 0, qa.issues.join("; "));
     expect(fs.existsSync(P("out/selftest.publish.md")) && fs.existsSync(P("out/selftest.cover.jpg")), "publish package incomplete");
+    const at = json("edit/project.json").segments[0].in;
+    run("package.mjs", P("out/selftest.final.mp4"), "--cover-raw", String(at));
+    expect(["cover", "cover-grid", "cover-mit-hook", "cover-grid-mit-hook"].every((f) => fs.existsSync(P(`out/selftest.${f}.jpg`))), "clean cover incomplete");
     const speed = out.match(/rendered in \d+ s \([^)]*\)/)?.[0] ?? "rendered";
     const enc = out.match(/encode (\S+)/)?.[1] ?? "?";
     return `${speed} · encode ${enc} · ${qa.loudness} LUFS · ${qa.color}`;

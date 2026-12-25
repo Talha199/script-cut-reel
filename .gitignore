@@ -10,3 +10,4 @@ index.html
 
 # bundled brand intros (prep.mjs --intro <name>) are part of the skill
 !intros/*.mp4
+__pycache__/

@@ -2,8 +2,8 @@
 //   node <skill>/scripts/prep.mjs --main <raw.mp4> [--intro <intro.mp4>] [--music <music.mp3>]
 //        [--speed 1.1] [--grade "eq=gamma=1.05:saturation=1.04"] [--clean] [--audio-only]
 //        [--canvas auto|portrait|landscape] [--fit crop|pad] [--intro-fit crop|pad]
-//        [--focus-x 0.5] [--focus-y 0.5] [--reframe auto|<zoom>] [--tonemap mobius|reinhard|hable|none]
-//        [--no-gpu]
+//        [--focus-x 0.5] [--focus-y 0.5] [--reframe track|auto|<zoom>] [--tonemap mobius|reinhard|hable|none]
+//        [--full] [--no-gpu]
 // - probes each file into edit/media.json
 // - extracts edit/main.wav (16 kHz mono, RAW timing) for transcription / silence detection
 // - re-encodes videos to the canvas with a dense GOP (every frame seekable for the renderer),
@@ -13,7 +13,13 @@
 // - aspect mismatches are cover-cropped (Instagram recommends Reels with borders less); --fit pad
 //   letterboxes instead. --canvas portrait turns a landscape recording into a 9:16 Reel; --focus-x
 //   (0 = left edge, 1 = right) keeps the speaker in frame. --reframe auto applies face.py's zoom and
-//   per-shot crop (face centred, chin above the captions).
+//   per-shot crop (face centred, chin above the captions). --reframe track applies recenter.py's
+//   smooth face track (edit/centre.json): the crop follows the speaker frame by frame, cut from the
+//   full-resolution source inside this encode — no separate centred file, one encode less.
+// - Kept parts only: once edit/project.json has segments, only those (±1 s, so in/out points can still
+//   move a little) are encoded, and media.main.ranges maps media time → position in assets/main.mp4
+//   (build.mjs applies it). A 3-minute recording for a 55 s Reel encodes ~1 minute. --full encodes all.
+//   After moving a segment further than the margin, build.mjs says to re-run prep.
 // - --intro takes a file or the name of a bundled intro in <skill>/intros/ (--intro hutbe)
 // Re-run with only --main to change speed/grade; intro/music entries in media.json are kept.
 import { spawnSync } from "node:child_process";
@@ -45,6 +51,7 @@ function fit(info, canvas, mode, label) {
   const lost = Math.round((1 - Math.min(ratio, 1 / ratio)) * 100);
   if (lost > 10) console.warn(`! ${label}: cover-crop cuts ${lost}% of the ${ratio > 1 ? "width" : "height"} — check the framing (--focus-x/--focus-y), or --${label === "main" ? "" : "intro-"}fit pad`);
   const rf = label === "main" ? reframe : null;
+  if (rf?.mode === "track") return trackCrop(info, canvas);
   const z = rf?.zoom ?? 1;
   const up = Math.max(W / info.width, H / info.height) * z;
   if (up > 1.1) console.warn(`! ${label}: upscaled ${up.toFixed(2)}× — expect a softer picture`);
@@ -53,18 +60,108 @@ function fit(info, canvas, mode, label) {
   const pick = (k, fallback) => {
     if (!rf?.shots?.length) return String(fallback);
     const sp = Number(args.speed ?? 1);
-    return rf.shots.slice(1).reduceRight((acc, s, i) => `if(lt(t\\,${(s.from / sp).toFixed(3)})\\,${rf.shots[i][k]}\\,${acc})`, String(rf.shots.at(-1)[k]));
+    return rf.shots.slice(1).reduceRight((acc, s, i) => `if(lt(t\\,${toProxy(s.from / sp).toFixed(3)})\\,${rf.shots[i][k]}\\,${acc})`, String(rf.shots.at(-1)[k]));
   };
   const fx = pick("fx", Number(args["focus-x"] ?? 0.5)), fy = pick("fy", Number(args["focus-y"] ?? 0.5));
   const even = (v) => Math.ceil(v / 2) * 2;
   return `scale=${even(W * z)}:${even(H * z)}:force_original_aspect_ratio=increase,crop=${W}:${H}:(iw-ow)*${fx}:(ih-oh)*${fy},setsar=1,fps=${EXPORT.fps}`;
 }
 
-// --reframe auto: zoom + per-shot focus from edit/face.json (face.py). --reframe 1.15: a fixed zoom with
-// --focus-x/--focus-y. Centres the speaker and lifts the chin above the caption band.
-const reframe = args.reframe === "auto"
-  ? (exists("edit/face.json") ? readJson("edit/face.json").reframe : (() => { throw new Error("--reframe auto needs edit/face.json — run scripts/face.py first"); })())
+// --reframe track: recenter.py's smooth per-frame face track (edit/centre.json). --reframe auto: zoom +
+// per-shot focus from edit/face.json (face.py). --reframe 1.15: a fixed zoom with --focus-x/--focus-y.
+// Centres the speaker and lifts the chin above the caption band.
+const need = (file, script) => (exists(file) ? readJson(file) : (() => { throw new Error(`--reframe ${args.reframe} needs ${file} — run scripts/${script} first`); })());
+const centre = args.reframe === "track" ? need("edit/centre.json", "recenter.py --project <dir>") : null;
+const reframe = centre
+  ? { mode: "track", zoom: centre.zoom, chinOut: centre.chinOut, eyesOut: centre.eyesOut, maxOffCentre: centre.maxOffCentre, detector: centre.detector }
+  : args.reframe === "auto" ? need("edit/face.json", "face.py").reframe
   : typeof args.reframe === "string" ? { zoom: Math.min(1.5, Math.max(1, Number(args.reframe))), shots: [] } : null;
+if (centre && args.main && path.resolve(args.main) !== centre.source)
+  console.warn(`! edit/centre.json was measured on ${centre.source}, not ${path.resolve(args.main)} — re-run recenter.py if that's a different recording`);
+
+// ── kept parts (media.main.ranges) ──
+// Media time = raw / speed. Each range is [from, to) in media time on the output frame grid, `at` its
+// start in assets/main.mp4. null = the whole file.
+const PAD = 1.0;
+let ranges = null;
+function keptRanges(info, speed) {
+  if (args.full || !exists("edit/project.json")) return null;
+  const segs = readJson("edit/project.json").segments ?? [];
+  if (!segs.length) return null;
+  const F = EXPORT.fps, last = Math.floor((info.duration / speed) * F);
+  const ks = segs.map((x) => [Math.max(0, Math.floor((x.in / speed - PAD) * F)), Math.min(last, Math.ceil((x.out / speed + PAD) * F))])
+    .filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+  const merged = [];
+  for (const [a, b] of ks) {
+    if (merged.length && a <= merged.at(-1)[1] + F) merged.at(-1)[1] = Math.max(merged.at(-1)[1], b); // gaps under 1 s: keep them
+    else merged.push([a, b]);
+  }
+  let at = 0;
+  return merged.map(([a, b]) => { const r = { from: a / F, to: b / F, at: at / F, fromFrame: a, toFrame: b }; at += b - a; return r; });
+}
+// media time → time in assets/main.mp4 (a time in a dropped gap lands on the next kept part)
+function toProxy(tm) {
+  if (!ranges) return tm;
+  for (const r of ranges) {
+    if (tm < r.from) return r.at;
+    if (tm <= r.to) return r.at + tm - r.from;
+  }
+  const z = ranges.at(-1);
+  return z.at + z.to - z.from;
+}
+
+// filter-graph value for a file path (quoted; ffmpeg wants forward slashes, and a quote can't be escaped inside quotes)
+const fpath = (f) => { if (f.includes("'")) throw new Error(`path with a ' can't go into an ffmpeg filter: ${f}`); return `'${f.replace(/\\/g, "/")}'`; };
+
+// --reframe track: crop window of the cover crop / zoom at source resolution, x per output frame from the
+// face track (sendcmd → crop x, written for every frame where the whole-pixel position changes), y fixed
+// so the median chin sits at centre.json's chinTarget. Crop first, then scale: only the kept window is scaled.
+function trackCrop(info, canvas) {
+  const W = canvas.width * EXPORT.scale, H = canvas.height * EXPORT.scale, F = EXPORT.fps;
+  const sw = info.width, sh = info.height, aspect = W / H;
+  const [bw, bh] = sw / sh > aspect ? [sh * aspect, sh] : [sw, sw / aspect];
+  const even = (v) => Math.max(2, Math.floor(v / 2) * 2);
+  const cw = even(bw / centre.zoom), ch = even(bh / centre.zoom);
+  const y0 = Math.round(Math.min(Math.max(0, centre.chinSrc * sh - centre.chinTarget * ch), sh - ch));
+  const speed = Number(args.speed ?? 1);
+  const cr = centre.ranges;
+  const cxAt = (raw) => { // linear interpolation in the 10 Hz track; outside it, the nearest measured value
+    let best = null, bestGap = Infinity;
+    for (const r of cr) {
+      if (raw >= r.from && raw <= r.to) {
+        const u = (raw - r.from) * centre.rate, i = Math.min(Math.floor(u), r.cx.length - 1), j = Math.min(i + 1, r.cx.length - 1);
+        return r.cx[i] + (r.cx[j] - r.cx[i]) * (u - i);
+      }
+      const gap = raw < r.from ? r.from - raw : raw - r.to;
+      if (gap < bestGap) { bestGap = gap; best = raw < r.from ? r.cx[0] : r.cx.at(-1); }
+    }
+    return best;
+  };
+  // output frames of assets/main.mp4 and their media times
+  const spans = ranges ?? [{ from: 0, to: info.duration / speed, at: 0 }];
+  const lines = [];
+  let prev = null;
+  for (const r of spans) {
+    const n = Math.round((r.to - r.from) * F);
+    for (let k = 0; k < n; k++) {
+      // Even x only: GPU-decoded frames are NV12/P010 (U and V interleaved), and an odd crop offset swaps
+      // the colour channels — a red shirt turns blue on every odd frame (seen 2026-12-18). 2 source px is
+      // ~1 px on a phone, so the glide stays smooth.
+      const x = 2 * Math.round(Math.min(Math.max(0, cxAt((r.from + k / F) * speed) * sw - cw / 2), sw - cw) / 2);
+      if (x === prev) continue;
+      const tp = r.at + k / F;
+      lines.push(`${Math.max(0, tp - 0.5 / F).toFixed(5)} crop x ${x};`);
+      prev = x;
+    }
+  }
+  fs.writeFileSync(p("edit/centre.cmd"), lines.join("\n") + "\n");
+  const up = W / cw;
+  console.log(`main: following the face (${centre.detector ?? "track"}) · crop ${cw}x${ch} of ${sw}x${sh} → ${W}x${H}` +
+    ` (zoom ${centre.zoom}×, upscale ${up.toFixed(2)}×) · chin at ${(centre.chinOut * 100).toFixed(0)} % · ${lines.length} crop moves`);
+  if (up > 1.5) console.warn(`! main: upscaled ${up.toFixed(2)}× — expect a softer picture`);
+  if (centre.maxOffCentre > 0.02) console.warn(`! main: off-centre by up to ${(centre.maxOffCentre * 100).toFixed(1)} % of the width where the crop hits the frame edge (raise --max-zoom in recenter.py, or accept it)`);
+  return `sendcmd=f=${fpath(p("edit/centre.cmd"))},crop=w=${cw}:h=${ch}:x=${2 * Math.round((sw - cw) / 4)}:y=${2 * Math.round(y0 / 2)},scale=${W}:${H}:flags=bicubic,setsar=1,fps=${F}`;
+}
 
 const TONEMAP = typeof args.tonemap === "string" ? args.tonemap : "mobius";
 // Scale/crop first, tone-map after: float tone-mapping on 4K 60 fps is several times slower.
@@ -118,11 +215,35 @@ if (typeof args.main === "string") {
   const side = oneSidedFix(args.main);
   if (side) console.warn(`! main: the audio is in the ${side.live} channel only — using it on both channels`);
   ff(["-i", args.main, "-map", "0:a:0", "-vn", "-af", [side?.mono, clean && CLEAN].filter(Boolean).join(",") || "anull", "-ac", "1", "-ar", "16000", p("edit/main.wav")]);
-  const { hdr, vf } = videoChain(info, canvas, fitMode, "main", [`setpts=PTS/${speed}`, grade]);
-  media.main = { source: path.resolve(args.main), file: "assets/main.mp4", ...info, speed, grade, clean, oneSided: side?.live ?? null, fit: fitMode, tonemapped: hdr, canvas, scale: EXPORT.scale, reframe };
-  if (!args["audio-only"]) {
-    ff([...HWDEC, "-i", args.main, "-map", "0:v:0", "-map", "0:a:0", "-vf", vf, ...VIDEO_OUT,
-      "-af", [side?.stereo, clean && CLEAN, speed !== 1 && `atempo=${speed}`, LOUDNORM].filter(Boolean).join(","), ...AUDIO_OUT, "-movflags", "+faststart", p("assets/main.mp4")]);
+  ranges = args["audio-only"] ? null : keptRanges(info, speed);
+  const audioPre = [side?.stereo, clean && CLEAN, speed !== 1 && `atempo=${speed}`].filter(Boolean);
+  if (!ranges) {
+    const { hdr, vf } = videoChain(info, canvas, fitMode, "main", [`setpts=PTS/${speed}`, grade]);
+    media.main = { source: path.resolve(args.main), file: "assets/main.mp4", ...info, speed, grade, clean, oneSided: side?.live ?? null, fit: fitMode, tonemapped: hdr, canvas, scale: EXPORT.scale, reframe };
+    if (!args["audio-only"]) {
+      ff([...HWDEC, "-i", args.main, "-map", "0:v:0", "-map", "0:a:0", "-vf", vf, ...VIDEO_OUT,
+        "-af", [...audioPre, LOUDNORM].join(","), ...AUDIO_OUT, "-movflags", "+faststart", p("assets/main.mp4")]);
+    }
+  } else {
+    // Only the kept parts: speed, then the output frame grid, then cut by frame number (trim on pts in the
+    // 1/fps time base after the fps filter — exact, no float seconds) and sample number for the audio, so
+    // every range has exactly as many audio samples as video frames. Scaling, tone-mapping and the encode
+    // then only see kept frames.
+    const F = EXPORT.fps, SR = 48000, N = ranges.length;
+    const kept = ranges.reduce((s, r) => s + r.to - r.from, 0);
+    console.log(`main: encoding only the kept segments ±${PAD} s — ${kept.toFixed(1)} s of ${(info.duration / speed).toFixed(1)} s in ${N} part${N > 1 ? "s" : ""} (prep --full for everything)`);
+    const { hdr, vf } = videoChain(info, canvas, fitMode, "main", [null, grade]);
+    const vs = ranges.map((r, i) => `[vs${i}]trim=start_pts=${r.fromFrame}:end_pts=${r.toFrame},setpts=PTS-STARTPTS[vt${i}]`);
+    const as = ranges.map((r, i) => `[as${i}]atrim=start_sample=${r.fromFrame * (SR / F)}:end_sample=${r.toFrame * (SR / F)},asetpts=PTS-STARTPTS[at${i}]`);
+    const graph = [
+      `[0:v:0]setpts=PTS/${speed},fps=${F},split=${N}${ranges.map((_, i) => `[vs${i}]`).join("")}`, ...vs,
+      `${ranges.map((_, i) => `[vt${i}]`).join("")}concat=n=${N}:v=1:a=0,${vf}[v]`,
+      `[0:a:0]${[...audioPre, `aresample=${SR}`].join(",")},asplit=${N}${ranges.map((_, i) => `[as${i}]`).join("")}`, ...as,
+      `${ranges.map((_, i) => `[at${i}]`).join("")}concat=n=${N}:v=0:a=1,${LOUDNORM},aresample=${SR}[a]`,
+    ].join(";");
+    media.main = { source: path.resolve(args.main), file: "assets/main.mp4", ...info, speed, grade, clean, oneSided: side?.live ?? null, fit: fitMode, tonemapped: hdr, canvas, scale: EXPORT.scale, reframe,
+      ranges: ranges.map(({ from, to, at }) => ({ from: +from.toFixed(6), to: +to.toFixed(6), at: +at.toFixed(6) })) };
+    ff([...HWDEC, "-i", args.main, "-filter_complex", graph, "-map", "[v]", "-map", "[a]", ...VIDEO_OUT, ...AUDIO_OUT, "-movflags", "+faststart", p("assets/main.mp4")]);
   }
 }
 

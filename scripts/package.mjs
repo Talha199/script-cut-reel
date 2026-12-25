@@ -1,6 +1,8 @@
 // Publish package next to the finished MP4: cover frame + 3:4 grid preview, and <name>.publish.md
 // with file QA, a caption/alt-text skeleton, the upload checklist and what to read in Insights later.
-//   node <skill>/scripts/package.mjs out/reel.final.mp4 [--cover-at <s>]
+//   node <skill>/scripts/package.mjs out/reel.final.mp4 [--cover-at <s>] [--cover-raw <s>]
+//   --cover-raw: clean cover without text, a frame of assets/main.mp4 at this RAW time (mouth closed, looking
+//   into the camera); the first frame with the headline stays as <name>.cover-mit-hook.jpg.
 // The agent then writes the caption, hashtags and alt text into the .publish.md (from the transcript at
 // its end) and shows it to the user — nothing is posted from here.
 import fs from "node:fs";
@@ -8,7 +10,7 @@ import path from "node:path";
 import { args, exists, ff, p, probe, readJson } from "./lib.mjs";
 
 const video = args._[0] ? path.resolve(args._[0]) : null;
-if (!video || !fs.existsSync(video)) throw new Error("usage: package.mjs <final.mp4> [--cover-at <seconds>]");
+if (!video || !fs.existsSync(video)) throw new Error("usage: package.mjs <final.mp4> [--cover-at <seconds>] [--cover-raw <raw seconds>]");
 const base = video.replace(/(\.final)?\.mp4$/i, "");
 const name = path.basename(base);
 const project = readJson("edit/project.json");
@@ -24,8 +26,29 @@ const firstText = Math.min(timeline.hook?.t ?? Infinity, timeline.title?.t ?? In
 const fadeDone = (project.startFade ?? 0) > 0 ? project.startFade + 0.5 : 0;
 const coverAt = Number(args["cover-at"] ?? Math.max(fadeDone, firstText === Infinity || firstText < 0.04 ? 0 : firstText + 0.8));
 const H = probe(video).height, W = probe(video).width;
-ff(["-ss", String(coverAt), "-i", video, "-frames:v", "1", "-q:v", "2", "-update", "1", `${base}.cover.jpg`]);
-if (H > W) ff(["-ss", String(coverAt), "-i", video, "-frames:v", "1", "-vf", `crop=${W}:${Math.round(W * 4 / 3)}`, "-q:v", "2", "-update", "1", `${base}.cover-grid.jpg`]);
+const grid = (w) => `crop=${w}:${Math.round((w * 4) / 3)}`;
+function grab(src, at, suffix, w, h) {
+  const one = (file, ...vf) => ff(["-ss", String(at), "-i", src, "-frames:v", "1", ...vf, "-q:v", "2", "-update", "1", file]);
+  one(`${base}.cover${suffix}.jpg`);
+  if (h > w) one(`${base}.cover-grid${suffix}.jpg`, "-vf", grid(w));
+}
+
+// Clean cover: raw time → position in the prepared footage (same mapping as build.mjs: speed, then ranges).
+let clean = null;
+if (args["cover-raw"] !== undefined) {
+  const raw = Number(args["cover-raw"]);
+  if (!Number.isFinite(raw) || raw < 0) throw new Error("--cover-raw needs a time in raw seconds, e.g. --cover-raw 4.35");
+  const main = readJson("edit/media.json").main;
+  const t = raw / (main.speed ?? 1);
+  const r = main.ranges ? main.ranges.find((x) => t >= x.from && t < x.to) : { from: 0, at: 0 };
+  if (!r) throw new Error(`--cover-raw ${raw} is outside the prepared footage (raw ${main.ranges.map((x) => `${(x.from * (main.speed ?? 1)).toFixed(1)}–${(x.to * (main.speed ?? 1)).toFixed(1)}`).join(", ")} s)`);
+  clean = { raw, at: r.at + t - r.from };
+}
+if (clean) {
+  const src = p("assets/main.mp4"), d = probe(src);
+  grab(src, clean.at, "", d.width, d.height);
+}
+grab(video, coverAt, clean ? "-mit-hook" : "", W, H);
 
 const T = {
   de: { send: "Schick das jemandem, der das heute hören muss.", save: "Speicher dir das für später." },
@@ -54,8 +77,8 @@ ${qa.issues.length ? qa.issues.map((x) => `**! ${x}**`).join("\n") : "No QA issu
 Flags: ${flags.join(" · ")}
 
 ## Cover
-${name}.cover.jpg (frame at ${coverAt.toFixed(2)} s)${H > W ? ` · ${name}.cover-grid.jpg = how the 3:4 profile grid crops it` : ""}
-Check: face and headline both inside the grid preview; headline readable at thumbnail size.
+${name}.cover.jpg (${clean ? `clean frame at raw ${clean.raw} s, no text; with the headline: ${name}.cover-mit-hook.jpg` : `frame at ${coverAt.toFixed(2)} s`})${H > W ? ` · ${name}.cover-grid.jpg = how the 3:4 profile grid crops it` : ""}
+${clean ? "Check: eyes open, mouth closed, face inside the grid preview." : "Check: face and headline both inside the grid preview; headline readable at thumbnail size."}
 
 ## Caption (paste as-is)
 <!-- Agent: write this from the transcript below. Line 1 ≤ ~125 characters with the topic keyword first

@@ -1,6 +1,10 @@
 // Sanity checks between the transcript and the waveform, inside the kept segments of edit/project.json
 // (or the whole recording when there is no project.json yet).
 //   node <skill>/scripts/audit.mjs [--target 4.2]
+// 0. SPEECH WITHOUT WORDS — over the WHOLE recording: stretches the speech detector (Silero VAD, speech.py)
+//    hears as voice but the transcript has no words for. Catches an ASR chunk that came back empty (it once
+//    lost a whole closing du'a) before anyone says "it's not in the recording". Re-transcribe such a stretch
+//    on its own. Needs faster-whisper in the helper Python; skipped otherwise.
 // 1. UNTRANSCRIBED SPEECH — transcript gaps ≥ 0.8s that are loud: speech the ASR dropped
 //    (e.g. Arabic "sallallahu alayhi wa sallam" inside German speech, a name, another language).
 //    Keep it in the cut, and usually add a captionInserts entry for it.
@@ -9,7 +13,11 @@
 // 3. SPEECH RATE — syllables per second once pauses are cut, and the speed-up that would bring it to
 //    --target (default 4.2 syl/s ≈ 155 wpm in English). A heuristic: suggest it, never apply it silently,
 //    and never speed up recitation.
-import { args, exists, p, readJson, readWav, syllables } from "./lib.mjs";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { args, exists, p, pythonBin, readJson, readWav, syllables } from "./lib.mjs";
 
 const wav = readWav(p("edit/main.wav"));
 const db = wav.rms;
@@ -23,7 +31,43 @@ const kept = (t) => segs.some((s) => t >= s.in && t <= s.out);
 const speechRef = db(words[0]?.start ?? 0, words[Math.min(words.length - 1, 20)]?.end ?? 5);
 console.log(`reference speech level ≈ ${speechRef.toFixed(1)} dB\n`);
 
-console.log("1. UNTRANSCRIBED SPEECH (loud gaps between words)");
+console.log("0. SPEECH WITHOUT WORDS (whole recording, speech detector vs transcript)");
+{
+  const stale = !exists("edit/speech.json") || fs.statSync(p("edit/speech.json")).mtimeMs < fs.statSync(p("edit/main.wav")).mtimeMs;
+  if (stale && pythonBin()) {
+    const helper = path.join(path.dirname(fileURLToPath(import.meta.url)), "speech.py");
+    spawnSync(pythonBin(), ["-I", helper, p("edit/main.wav"), p("edit/speech.json")], { encoding: "utf8" });
+  }
+  if (!exists("edit/speech.json") || (stale && fs.statSync(p("edit/speech.json")).mtimeMs < fs.statSync(p("edit/main.wav")).mtimeMs)) {
+    console.log("   skipped — the speech detector needs faster-whisper in the helper Python (see SKILL.md setup)");
+  } else {
+    // a word covers its own span plus 0.2 s either side (ASR edges are loose); what's left inside a speech
+    // region for ≥ 1 s has no words
+    const cover = words.map((w) => [w.start - 0.2, w.end + 0.2]).sort((x, y) => x[0] - y[0]);
+    let n0 = 0, lost = 0;
+    for (const [s, e] of readJson("edit/speech.json")) {
+      let cur = s;
+      const gaps = [];
+      for (const [a, b] of cover) {
+        if (b <= cur) continue;
+        if (a >= e) break;
+        if (a - cur >= 1) gaps.push([cur, a]);
+        cur = Math.max(cur, b);
+      }
+      if (e - cur >= 1) gaps.push([cur, e]);
+      for (const [a, b] of gaps) {
+        n0++; lost += b - a;
+        const where = kept((a + b) / 2) ? "INSIDE a kept segment" : "outside the kept segments";
+        console.log(`   ${a.toFixed(2)}–${b.toFixed(2)}  (${(b - a).toFixed(1)} s, ${db(a, b).toFixed(1)} dB, ${where})`);
+      }
+    }
+    if (!n0) console.log("   none — every stretch of speech has words");
+    else console.log(`   ${n0} stretch(es), ${lost.toFixed(1)} s: listen, then re-transcribe each on its own:\n` +
+      `   ffmpeg -ss <a> -to <b> -i edit/main.wav part.wav → transcribe part.wav → add its words (+<a>) to edit/transcript.json`);
+  }
+}
+
+console.log("\n1. UNTRANSCRIBED SPEECH (loud gaps between words)");
 let n1 = 0;
 for (let i = 1; i < words.length; i++) {
   const a = words[i - 1].end, b = words[i].start;
