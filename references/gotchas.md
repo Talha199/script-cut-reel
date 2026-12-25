@@ -163,3 +163,23 @@
   turned `PI` into `(t-2.9)/0.7)I` and broke the zoom expression.
 - `scale=…:eval=frame` + `crop` with the same expression works for per-frame zoom; the crop must
   compute its offsets from the expression (t), not from `iw`, which is the link's configured width.
+
+## Linux (Fedora 45, 2026-12)
+
+- **OpenCV 5 dropped `cv2.CascadeClassifier`** from opencv-python(-headless): Haar face detection crashes
+  with AttributeError. `facedet.py` uses YuNet (`cv2.FaceDetectorYN`, model in `models/`).
+- **Python 3.15 is too new** for onnxruntime and PyAV (no wheels; PyAV tries to build and fails) — the
+  helper venv must be 3.10–3.13. `install.sh` fetches a private 3.12 with `uv` when the system has none.
+- **ctranslate2 + pip CUDA wheels**: cuBLAS/cuDNN live in `site-packages/nvidia/*/lib`, not on the loader
+  path; `whisper_gpu.py` preloads them with `ctypes.CDLL(..., RTLD_GLOBAL)` instead of LD_LIBRARY_PATH.
+- **Hugging Face throttles anonymous downloads** (~2–4 MB/s): the 3 GB large-v3 model took ~14 min on
+  first use. Start it early (in the background) when a Turkish job is coming.
+- **HyperFrames builds whisper.cpp without CUDA** (`cmake -B build`, no `GGML_CUDA`) — CPU only, hence
+  `whisper_gpu.py`.
+- **NVDEC can't decode 4:4:4 H.264** ("Hardware is lacking required capabilities"); ffmpeg falls back to
+  the CPU by itself — harmless (seen with synthetic yuv444 test clips, not phone footage).
+- **Odd crop offsets swap U and V on GPU-decoded frames** (2026-12-18, DJI 10-bit HEVC): `-hwaccel cuda`
+  hands the filters P010/NV12 (interleaved chroma); `crop=…:exact=1` at an odd x shifted the UV pairs by
+  one sample, so every frame with an odd x had a blue shirt instead of a red one — a blue flicker over the
+  whole tracked clip. prep's track crop now uses even x/y only. The synthetic test missed it because its
+  yuv444 source decoded on the CPU into planar frames.
