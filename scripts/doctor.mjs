@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { args, gpuEncoder, HF, hasFilter, hyperframes } from "./lib.mjs";
+import { args, gpuEncoder, HF, hasFilter, hyperframes, pythonBin, pythonHas } from "./lib.mjs";
 
 let failed = false;
 const ok = (m) => console.log(`✓ ${m}`);
@@ -70,10 +70,22 @@ else {
   else {
     const has = (bin) => spawnSync(bin, ["--version"], { encoding: "utf8", shell: process.platform === "win32" }).status === 0;
     const tools = ["git", "cmake"].map((b) => `${b} ${has(b) ? "✓" : "✗"}`).join(", ");
-    warn(`whisper.cpp not built yet — only needed for Turkish/Arabic/other non-European speech. It builds on first use and needs git, cmake and a C++ compiler (${tools}${process.platform === "win32" ? "; compiler: Visual Studio Build Tools" : ""})`);
+    warn(`whisper.cpp not built yet — only needed for Turkish/Arabic/other non-European speech when Whisper can't run on the GPU (see below). It builds on first use and needs git, cmake and a C++ compiler (${tools}${process.platform === "win32" ? "; compiler: Visual Studio Build Tools" : ""})`);
   }
   const mem = /([\d.]+) GB available/.exec(c("Memory")?.detail ?? "");
   if (mem) Number(mem[1]) < 2 ? warn(`only ${mem[1]} GB RAM free — render with --workers 1–2`) : ok(`${mem[1]} GB RAM free`);
+}
+
+// Helper Python: face tracking (recenter.py/face.py, OpenCV + YuNet), Whisper on the GPU (faster-whisper)
+// for Turkish/Arabic, and audit.mjs' speech check (Silero VAD, shipped with faster-whisper).
+const py = pythonBin();
+if (!py) warn("no helper Python — face tracking, GPU Whisper and the speech check need one (install.sh sets it up)");
+else {
+  pythonHas("import cv2; cv2.FaceDetectorYN") ? ok(`OpenCV with YuNet: face tracking (${py})`)
+    : warn(`face tracking needs OpenCV ≥ 4.8 in ${py}: pip install opencv-python-headless`);
+  if (!pythonHas("import faster_whisper")) warn(`faster-whisper missing in ${py} — Turkish runs on the CPU (whisper.cpp) and audit skips the speech check: pip install faster-whisper`);
+  else if (pythonHas("import sys, ctranslate2; sys.exit(ctranslate2.get_cuda_device_count() < 1)")) ok("Whisper large-v3 on the GPU (faster-whisper) + speech check");
+  else ok("faster-whisper (speech check); no CUDA device — Turkish transcribes on the CPU");
 }
 
 // Transcription model: transcribe one second of silence and look at the answer.

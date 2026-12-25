@@ -3,7 +3,7 @@
 #   python <skill>/scripts/face.py --project <dir> [--main <raw>] [--cuts 111.19,...] [--step 1]
 #        [--max-zoom 1.3] [--chin 0.53]
 # - samples one frame every --step s inside the kept segments (edit/project.json), or the whole file
-# - detects the largest frontal face (OpenCV Haar cascade, bundled with opencv-python)
+# - detects the largest face (YuNet via facedet.py; Haar cascade if the model is missing)
 # - groups samples into shots: --cuts are raw times where the camera or the speaker moved, e.g. where
 #   two recordings were joined; each shot gets its own horizontal/vertical crop
 # - writes edit/face.json: samples, per-shot medians and `reframe` {zoom, shots: [{from, fx, fy}]},
@@ -16,6 +16,8 @@ try:
     import cv2
 except ImportError:
     sys.exit("face.py needs OpenCV: pip install opencv-python")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # `python -I` leaves the script folder off sys.path
+from facedet import FaceDetector
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--project", default=".")
@@ -39,7 +41,7 @@ cap = cv2.VideoCapture(src)
 dur = cap.get(cv2.CAP_PROP_FRAME_COUNT) / max(cap.get(cv2.CAP_PROP_FPS), 1)
 spans = [(s["in"], s["out"]) for s in project.get("segments", [])] or [(0, dur)]
 cuts = sorted(float(x) for x in a.cuts.split(",") if x.strip())
-cc = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+det = None
 
 samples = []
 for s0, s1 in spans:
@@ -49,13 +51,12 @@ for s0, s1 in spans:
         ok, f = cap.read()
         if ok:
             k = 640 / f.shape[1]
-            g = cv2.cvtColor(cv2.resize(f, None, fx=k, fy=k), cv2.COLOR_BGR2GRAY)
-            fs = cc.detectMultiScale(g, 1.1, 6, minSize=(48, 48))
-            if len(fs):
-                x, y, w, h = max(fs, key=lambda r: r[2] * r[3])
-                W, H = g.shape[1], g.shape[0]
-                samples.append({"t": round(t, 2), "cx": round((x + w / 2) / W, 4), "top": round(y / H, 4),
-                                "bottom": round((y + h) / H, 4), "w": round(w / W, 4)})
+            g = cv2.resize(f, None, fx=k, fy=k)
+            det = det or FaceDetector(g.shape[1], g.shape[0])
+            fs = det(g)
+            if fs:
+                b = max(fs, key=lambda r: r["w"])
+                samples.append({"t": round(t, 2), **{key: round(b[key], 4) for key in ("cx", "top", "bottom", "chin", "eyes", "w")}})
         t += a.step
 if not samples:
     sys.exit("no face found — set the framing by hand (prep --reframe <zoom> --focus-x --focus-y)")
@@ -68,10 +69,9 @@ for i in range(len(edges) - 1):
         continue
     m = lambda k: st.median(s[k] for s in ss)
     top, bottom = m("top"), m("bottom")
-    # The Haar box ends around the lower lip; the chin is ~12 % of the box height further down.
     shots.append({"from": edges[i], "to": edges[i + 1] if edges[i + 1] != float("inf") else None, "n": len(ss),
                   "cx": round(m("cx"), 4), "top": round(top, 4), "bottom": round(bottom, 4),
-                  "chin": round(bottom + 0.12 * (bottom - top), 4), "eyes": round(top + 0.4 * (bottom - top), 4),
+                  "chin": round(m("chin"), 4), "eyes": round(m("eyes"), 4),
                   "spread": round(max(s["cx"] for s in ss) - min(s["cx"] for s in ss), 3)})
 
 # Smallest zoom that centres every shot horizontally and lifts every chin above the caption band.
@@ -91,7 +91,7 @@ out = {"source": os.path.abspath(src), "step": a.step, "cuts": cuts, "chinLimit"
        "reframe": {"zoom": z, "shots": [{"from": s["from"], "fx": s["fx"], "fy": s["fy"]} for s in shots]}}
 json.dump(out, open(P("edit/face.json"), "w", encoding="utf-8"), indent=2)
 
-print(f"{len(samples)} face samples in {len(shots)} shot(s) → edit/face.json")
+print(f"{len(samples)} face samples ({det.kind}) in {len(shots)} shot(s) → edit/face.json")
 for s in shots:
     print(f"  shot {s['from']:7.2f}–{(s['to'] or dur):7.2f}  face centre x {s['cx']:.2f} (±{s['spread'] / 2:.2f})  chin y {s['chin']:.2f}"
           f"  → after reframe: x {s['out']['cx']:.2f}, eyes y {s['out']['eyes']:.2f}, chin y {s['out']['chin']:.2f}")

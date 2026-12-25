@@ -48,6 +48,17 @@ if (project.lang && asrLang && project.lang.slice(0, 2).toLowerCase() !== asrLan
 // All authored times (segments, words, refs, inserts) are RAW source seconds. The proxy in
 // assets/main.mp4 may be sped up (media.main.speed), so media time = raw / speed.
 const SP = media.main.speed ?? 1;
+// prep encodes only the kept segments (±1 s) once project.json has them: media.main.ranges maps media
+// time to the position in assets/main.mp4. A piece outside them needs a new prep.
+const PROXY_RANGES = media.main.ranges ?? null;
+const outside = [];
+function proxyStart(a, b, label) {
+  if (!PROXY_RANGES) return a;
+  const r = PROXY_RANGES.find((x) => a >= x.from - 1e-6 && b <= x.to + 1e-6);
+  if (r) return r.at + a - r.from;
+  outside.push(label);
+  return 0;
+}
 
 // Silence removal: each kept segment is split around silent stretches, leaving a short breath on
 // either side so speech doesn't sound clipped. "silence": false in project.json turns it off.
@@ -91,7 +102,7 @@ let intro = null;
 project.segments.forEach((seg, i) => {
   splitSegment(seg.in, seg.out).forEach(([a, b], k) => {
     const dur = q((b - a) / SP);
-    clips.push({ id: `seg-${i}-${k}`, seg: i, kind: "main", start: q(t), dur, mediaStart: a / SP, srcIn: a, srcOut: b });
+    clips.push({ id: `seg-${i}-${k}`, seg: i, kind: "main", start: q(t), dur, mediaStart: proxyStart(a / SP, b / SP, `segment ${i} (raw ${a.toFixed(2)}–${b.toFixed(2)} s)`), srcIn: a, srcOut: b });
     t = q(t + dur);
   });
   if (media.intro && introAfter === i) {
@@ -100,6 +111,7 @@ project.segments.forEach((seg, i) => {
     t = q(t + intro.dur);
   }
 });
+if (outside.length) throw new Error(`${outside.join(", ")} lies outside the footage prep encoded (only the kept segments ±1 s) — re-run prep.mjs --main <raw> with the same options (it re-reads the segments), or prep --full`);
 const total = q(t);
 const mainClips = clips.filter((c) => c.kind === "main");
 const rawKept = project.segments.reduce((s, x) => s + x.out - x.in, 0);
@@ -261,7 +273,8 @@ const joinable = (a, b) => a.at(-1).seg === b[0].seg && b[0].start - a.at(-1).en
 for (let i = 0; i < groups.length; i++) {
   const a = groups[i], next = groups[i + 1], prev = groups[i - 1];
   const cardNext = cards.find((c) => c.t > a[0].start)?.t ?? Infinity; // a quote card also ends the phrase
-  if (Math.min(next ? next[0].start : a.at(-1).end + 0.3, cardNext) - a[0].start >= cap.minDur) continue;
+  const introCut = intro && a[0].start < intro.start ? intro.start : Infinity; // the intro card ends it too
+  if (Math.min(next ? next[0].start : a.at(-1).end + 0.3, cardNext, introCut) - a[0].start >= cap.minDur) continue;
   if (next && joinable(a, next)) { groups.splice(i, 2, [...a, ...next]); i--; }
   else if (prev && joinable(prev, a)) { groups.splice(i - 1, 2, [...prev, ...a]); i -= 2; }
 }
@@ -283,10 +296,15 @@ function layout(ws) {
 }
 let capGroups = groups.map((ws, i) => {
   const next = groups[i + 1];
-  const inT = Math.max(0, ws[0].start - 0.06);
+  let inT = Math.max(0, ws[0].start - 0.06);
+  if (intro && ws[0].start >= intro.start && inT < intro.start + intro.dur) inT = intro.start + intro.dur; // not on the card's last frame
   let outT = Math.max(ws.at(-1).end + 0.3, inT + cap.minDur);
   if (next) outT = Math.min(outT, next[0].start - 0.06);
   outT = Math.max(outT, inT + 0.2);
+  // Never over the next phrase (the 0.2 s minimum above could push it there), and never into the intro
+  // clip: a caption lingering over the hutbe card sat on top of its own "60 Sekunden" (2026-12-18).
+  if (next) outT = Math.min(outT, next[0].start - 0.02);
+  if (intro && inT < intro.start) outT = Math.min(outT, intro.start);
   return { id: `cap-${i}`, words: ws, ...layout(ws), in: q(inT), out: q(outT) };
 });
 if (cap.startAfter === "hook" && hook) {
@@ -309,7 +327,8 @@ const cps = capGroups.map((c) => textOf(c.words).length / Math.max(0.1, c.out - 
 const zoomOn = project.zoom !== false;
 const faceEyes = (() => {
   const rf = media.main?.reframe;
-  if (!rf || !exists("edit/face.json")) return null;
+  if (rf?.mode === "track") return Math.round(rf.eyesOut * 100); // recenter.py's measured eye line, in the output frame
+  if (!rf?.shots || !exists("edit/face.json")) return null;
   const shots = readJson("edit/face.json").shots;
   const ys = shots.map((s) => s.eyes * rf.zoom - (rf.shots.find((r) => r.from === s.from)?.fy ?? 0.5) * (rf.zoom - 1));
   return ys.length ? Math.round((ys.reduce((a, b) => a + b, 0) / ys.length) * 100) : null;
@@ -438,9 +457,12 @@ console.log(`QA  ${mmss(total)} · first word ${firstWord?.toFixed(2)} s · ${(c
 if (zoomOn || cards.length) console.log(`    framing: ${framing.filter((x) => x.s !== 1).length} punch-ins (${framing.filter((x) => x.why === "cut").length} on cuts, ` +
   `${framing.filter((x) => x.why === "keyword").length} on keywords)${push ? ", 1 push" : ""} · quote cards: ${cards.length}${cards.length ? ` (${Math.round(cardTime / total * 100)} % of runtime)` : ""}`);
 if (sfxOn) console.log(`    sfx: ${Object.entries(sfxCues.reduce((o, c) => ((o[c.kind] = (o[c.kind] ?? 0) + 1), o), {})).map(([k, n]) => `${n} ${k}`).join(", ") || "none placed"}`);
-if (exists("edit/face.json")) {
+if (media.main?.reframe?.mode === "track") {
+  const capTop = H - cap.bottom - 2 * cap.size * 1.36, chin = media.main.reframe.chinOut * H;
+  if (chin > capTop) warn(`chin at y≈${Math.round(chin)} sits below the caption top (y≈${Math.round(capTop)}) — re-run recenter.py with a lower --chin (e.g. 0.50), then prep --reframe track; or raise captions.bottom`);
+} else if (exists("edit/face.json")) {
   // face.py medians mapped through prep's reframe: a two-line caption block must stay below the chin.
-  const rf = media.main?.reframe ?? { zoom: 1, shots: [] };
+  const rf = media.main?.reframe?.shots ? media.main.reframe : { zoom: 1, shots: [] };
   const capTop = H - cap.bottom - 2 * cap.size * 1.36;
   for (const s of readJson("edit/face.json").shots) {
     const fy = rf.shots.find((r) => r.from === s.from)?.fy ?? 0.5;

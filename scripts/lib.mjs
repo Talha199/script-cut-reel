@@ -51,6 +51,25 @@ export function hyperframes(argv, opts = {}) {
   return spawnSync(`npx ${full.map(q).join(" ")}`, { shell: true, encoding: "utf8", ...opts });
 }
 
+// Python for the helper scripts (face tracking, GPU Whisper, speech detection): $SCR_PYTHON, else the
+// skill's own environment (~/.local/share/script-cut-reel/venv — Linux/macOS; on Windows %LOCALAPPDATA%),
+// else python3 / python on PATH. Returns null if none starts.
+let pyBin;
+export function pythonBin() {
+  if (pyBin !== undefined) return pyBin;
+  const home = process.env.HOME ?? process.env.USERPROFILE ?? "";
+  const venv = process.platform === "win32"
+    ? path.join(process.env.LOCALAPPDATA ?? home, "script-cut-reel", "venv", "Scripts", "python.exe")
+    : path.join(home, ".local", "share", "script-cut-reel", "venv", "bin", "python");
+  for (const c of [process.env.SCR_PYTHON, venv, "python3", "python"].filter(Boolean)) {
+    if (path.isAbsolute(c) && !fs.existsSync(c)) continue;
+    if (spawnSync(c, ["-c", "import sys"], { encoding: "utf8" }).status === 0) return (pyBin = c);
+  }
+  return (pyBin = null);
+}
+// True if `python -c <code>` exits 0 with the helper Python (e.g. an import check).
+export const pythonHas = (code) => { const py = pythonBin(); return !!py && spawnSync(py, ["-c", code], { encoding: "utf8" }).status === 0; };
+
 let filterList = null;
 export const hasFilter = (name) => {
   filterList ??= spawnSync("ffmpeg", ["-hide_banner", "-filters"], { encoding: "utf8" }).stdout ?? "";
